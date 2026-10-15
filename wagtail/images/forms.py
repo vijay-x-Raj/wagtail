@@ -2,7 +2,9 @@ import json
 
 from django import forms
 from django.conf import settings
+from django.db import models
 from django.forms.models import modelform_factory
+from django.utils.functional import cached_property
 from django.utils.text import capfirst
 from django.utils.translation import gettext as _
 
@@ -13,11 +15,12 @@ from wagtail.admin.forms.collections import (
 )
 from wagtail.admin.forms.tags import validate_tag_length
 from wagtail.admin.widgets import AdminTagWidget
+from wagtail.images import get_image_model
 from wagtail.images.fields import WagtailImageField
 from wagtail.images.formats import get_image_formats
 from wagtail.images.models import Image
-from wagtail.images.permissions import permission_policy as images_permission_policy
 from wagtail.models import Collection
+from wagtail.permissions import policy_registry
 from wagtail.search import index as search_index
 
 
@@ -39,11 +42,19 @@ def formfield_for_dbfield(db_field, **kwargs):
 
 
 class BaseImageForm(BaseCollectionMemberForm):
-    permission_policy = images_permission_policy
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.original_file = self.instance.file
+        # Dynamically set sync value target to the id of the file input rather
+        # than hardcoding it
+        if "title" in self.fields and "file" in self.fields:
+            self.fields["file"].widget.attrs["data-w-sync-target-value"] = (
+                f"#{self['title'].id_for_label}"
+            )
+
+    @cached_property
+    def permission_policy(self):
+        return policy_registry.get_by_type(get_image_model())
 
     def save(self, commit=True):
         if "file" in self.changed_data:
@@ -70,7 +81,15 @@ class BaseImageForm(BaseCollectionMemberForm):
         # a bit pointless here
         widgets = {
             "tags": AdminTagWidget,
-            "file": forms.FileInput(),
+            "file": forms.FileInput(
+                attrs={
+                    "data-controller": "w-sync",
+                    "data-action": "input->w-sync#apply",
+                    "data-w-sync-bubbles-param": "true",
+                    "data-w-sync-name-value": "wagtail:images-upload",
+                    "data-w-sync-normalize-value": "true",
+                }
+            ),
             "focal_point_x": forms.HiddenInput(attrs={"class": "focal_point_x"}),
             "focal_point_y": forms.HiddenInput(attrs={"class": "focal_point_y"}),
             "focal_point_width": forms.HiddenInput(
@@ -98,8 +117,17 @@ def get_image_base_form():
     return base_form
 
 
-def get_image_form(model):
-    fields = model.admin_form_fields
+def get_image_form(model, fields=None):
+    """
+    Return the configured image ModelForm class for ``model``.
+
+    If ``fields`` is omitted, use ``model.admin_form_fields``. An explicit
+    iterable limits the form to those fields, as required for partial updates.
+    The collection field is always included for permission-aware validation.
+    The configured base form and image model's tag widget are preserved.
+    """
+    if fields is None:
+        fields = model.admin_form_fields
     if "collection" not in fields:
         # force addition of the 'collection' field, because leaving it out can
         # cause dubious results when multiple collections exist (e.g adding the
@@ -181,17 +209,15 @@ class ImageInsertionForm(forms.Form):
 
 
 class URLGeneratorForm(forms.Form):
-    filter_method = forms.ChoiceField(
-        label=_("Filter"),
-        choices=(
-            ("original", _("Original size")),
-            ("width", _("Resize to width")),
-            ("height", _("Resize to height")),
-            ("min", _("Resize to min")),
-            ("max", _("Resize to max")),
-            ("fill", _("Resize to fill")),
-        ),
-    )
+    class FilterChoices(models.TextChoices):
+        ORIGINAL = "original", _("Original size")
+        WIDTH = "width", _("Resize to width")
+        HEIGHT = "height", _("Resize to height")
+        MIN = "min", _("Resize to min")
+        MAX = "max", _("Resize to max")
+        FILL = "fill", _("Resize to fill")
+
+    filter_method = forms.ChoiceField(label=_("Filter"), choices=FilterChoices.choices)
     width = forms.IntegerField(
         label=_("Width"),
         min_value=0,
@@ -221,6 +247,7 @@ class URLGeneratorForm(forms.Form):
     closeness = forms.IntegerField(
         label=_("Closeness"),
         min_value=0,
+        max_value=100,
         initial=0,
         widget=forms.NumberInput(
             attrs={

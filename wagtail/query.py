@@ -22,12 +22,6 @@ class TreeQuerySet(MP_NodeQuerySet):
     Extends Treebeard's MP_NodeQuerySet with additional useful tree-related operations.
     """
 
-    def delete(self):
-        """Redefine the delete method unbound, so we can set the queryset_only parameter."""
-        super().delete()
-
-    delete.queryset_only = True
-
     def descendant_of_q(self, other, inclusive=False):
         q = Q(path__startswith=other.path) & Q(depth__gte=other.depth)
 
@@ -725,7 +719,11 @@ class SpecificIterable(ModelIterable):
                     "This is most likely because a database migration has removed "
                     "the relevant table or record since the item was created:\n{}".format(
                         [
-                            {"id": p.id, "title": p.title, "type": p.content_type}
+                            {
+                                "id": p.id,
+                                "title": getattr(p, "title", str(p)),
+                                "type": p.content_type,
+                            }
                             for p in generic_items.values()
                         ]
                     ),
@@ -774,7 +772,8 @@ class DeferredSpecificIterable(ModelIterable):
                 warnings.warn(
                     "A specific version of the following object could not be returned "
                     "because the specific model is not present on the active "
-                    f"branch: <{obj.__class__.__name__} id='{obj.id}' title='{obj.title}' "
+                    f"branch: <{obj.__class__.__name__} id='{obj.id}' "
+                    f"title='{getattr(obj, 'title', str(obj))}' "
                     f"type='{obj.content_type}'>",
                     category=RuntimeWarning,
                 )

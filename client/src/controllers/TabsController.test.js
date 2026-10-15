@@ -39,15 +39,15 @@ describe('TabsController', () => {
         </a>
       </div>
       <div class="tab-content">
-        <section class="panel" id="tab-panel-1" role="tabpanel" aria-labelledby="tab-1" data-w-tabs-target="panel">
-          All about cheese
+        <section class="panel" id="tab-panel-1" role="tabpanel" aria-labelledby="tab-1" data-w-tabs-target="panel" data-action="w-focus:focus->w-tabs#selectInside">
+          All about <a href="/cheese">cheese</a>.
           <a href="#tab-panel-3" id="extra-trigger-inside" type="button" data-action="w-tabs#select:prevent" data-w-tabs-focus-param="true" data-w-tabs-target="trigger">Inside tab trigger for Tab 3 as link</a>
         </section>
-        <section class="panel" id="tab-panel-2" role="tabpanel" aria-labelledby="tab-2" data-w-tabs-target="panel">
-          All about chocolate
+        <section class="panel" id="tab-panel-2" role="tabpanel" aria-labelledby="tab-2" data-w-tabs-target="panel" data-action="w-focus:focus->w-tabs#selectInside">
+          All about <a href="/chocolate">chocolate</a>.
         </section>
-        <section class="panel" id="tab-panel-3" role="tabpanel" aria-labelledby="tab-3" data-w-tabs-target="panel">
-          All about coffee
+        <section class="panel" id="tab-panel-3" role="tabpanel" aria-labelledby="tab-3" data-w-tabs-target="panel" data-action="w-focus:focus->w-tabs#selectInside">
+          All about <a href="/coffee">coffee</a>.
         </section>
       </div>
       <button id="extra-trigger" type="button" data-action="w-tabs#select" data-w-tabs-target="trigger" data-w-tabs-focus-param="true" data-w-tabs-id-param="tab-panel-2">Outside trigger for Tab 2 as button</button>
@@ -354,6 +354,38 @@ describe('TabsController', () => {
       expect(document.getElementById('tab-panel-1').hidden).toBeFalsy();
     });
 
+    it('should support selection via an event dispatched from inside the tab panel', async () => {
+      await setup();
+
+      const [tab1, tab2, tab3] = document.querySelectorAll('[role="tab"]');
+      const [tab1Panel, tab2Panel, tab3Panel] =
+        document.querySelectorAll('section');
+
+      expect(tab1.getAttribute('aria-selected')).toBe('true');
+
+      // dispatch an event from inside the third tab panel to select the third tab
+      tab3Panel
+        .querySelector('a')
+        .dispatchEvent(new CustomEvent('w-focus:focus', { bubbles: true }));
+
+      await jest.runAllTimersAsync();
+
+      expect(tab1.getAttribute('aria-selected')).toBe(null);
+      expect(tab2.getAttribute('aria-selected')).toBe(null);
+      expect(tab3.getAttribute('aria-selected')).toBe('true');
+
+      // dispatch an event from inside the second tab panel to select the second tab
+      tab2Panel
+        .querySelector('a')
+        .dispatchEvent(new CustomEvent('w-focus:focus', { bubbles: true }));
+
+      await jest.runAllTimersAsync();
+
+      expect(tab1.getAttribute('aria-selected')).toBe(null);
+      expect(tab2.getAttribute('aria-selected')).toBe('true');
+      expect(tab3.getAttribute('aria-selected')).toBe(null);
+    });
+
     it('should gracefully handle adding panel/trigger targets', async () => {
       await setup(`
       <div id="mutating-tabs" data-controller="w-tabs">
@@ -456,6 +488,70 @@ describe('TabsController', () => {
       expect(tab3.getAttribute('aria-selected')).toBe(null);
       expect(tab1Panel.hidden).toBeFalsy();
       expect(tab3Panel.hidden).toBeTruthy();
+
+      // remove the currently selected tab
+      tab1.remove();
+      tab1Panel.remove();
+      await jest.runAllTimersAsync();
+
+      // should gracefully handle removal by selecting the first available tab
+      // (which is now tab 3)
+      expect(tab3.getAttribute('aria-selected')).toBe('true');
+      expect(tab3Panel.hidden).toBeFalsy();
+    });
+
+    it('should gracefully handle replacement of currently active panel target', async () => {
+      await setup(/* html */ `
+      <div id="mutating-tabs" data-controller="w-tabs">
+        <div role="tablist">
+          <a id="tab-1" href="#tab-panel-1" role="tab" data-w-tabs-target="trigger" data-action="w-tabs#select:prevent">A</a>
+          <a id="tab-2" href="#tab-panel-2" role="tab" data-w-tabs-target="trigger" data-action="w-tabs#select:prevent">B</a>
+        </div>
+        <section hidden id="tab-panel-1" role="tabpanel" aria-labelledby="tab-1" data-w-tabs-target="panel">A (content)</section>
+        <section hidden id="tab-panel-2" role="tabpanel" aria-labelledby="tab-2" data-w-tabs-target="panel">B (content)</section>
+      </div>
+    `);
+
+      expect(errors).toHaveLength(0);
+
+      const [tab1, tab2] = document.querySelectorAll('[role="tab"]');
+      const [tab1Panel, tab2Panel] = document.querySelectorAll('section');
+
+      // upon init, the first tab should be selected and its panel should be shown,
+      // even if it was initially rendered with the hidden attribute
+      await jest.runAllTimersAsync();
+      expect(tab1.getAttribute('aria-selected')).toBe('true');
+      expect(tab1Panel.hidden).toBeFalsy();
+
+      // switch to the second tab
+      tab2.click();
+      await jest.runAllTimersAsync();
+      expect(tab1.getAttribute('aria-selected')).toBe(null);
+      expect(tab2.getAttribute('aria-selected')).toBe('true');
+      expect(tab1Panel.hidden).toBeTruthy();
+      expect(tab2Panel.hidden).toBeFalsy();
+
+      // replace the current tab's panel with new hidden element
+      const newPanel = document.createElement('template');
+      newPanel.innerHTML = /* html */ `
+        <section hidden id="tab-panel-2" role="tabpanel" aria-labelledby="tab-2" data-w-tabs-target="panel">
+          B (updated content)
+          for example: server-rendered errors after form validation
+        </section>
+      `;
+      tab2Panel.replaceWith(newPanel.content.firstElementChild);
+      const newTab2Panel = document.getElementById('tab-panel-2');
+
+      await jest.runAllTimersAsync();
+
+      expect(errors).toHaveLength(0);
+
+      // should retain the same selected tab and show the new panel content
+      expect(tab1.getAttribute('aria-selected')).toBe(null);
+      expect(tab2.getAttribute('aria-selected')).toBe('true');
+      expect(tab1Panel.hidden).toBeTruthy();
+      expect(newTab2Panel.hidden).toBeFalsy();
+      expect(newTab2Panel.textContent).toContain('updated content');
     });
   });
 

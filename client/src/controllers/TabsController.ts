@@ -33,7 +33,7 @@ import { forceFocus } from '../utils/forceFocus';
  * </div>
  * ```
  *
- * @example - Full tabs with class changes, history/location handling, keyboard controls & extra trigger
+ * @example - Full tabs with class changes, history/location handling, keyboard controls, selection from inside & extra trigger
  * ```html
  * <div data-controller="w-tabs" data-action="popstate@window->w-tabs#select" data-w-tabs-active-class="animate-in" data-w-tabs-use-location-value="true">
  *   <div role="tablist" data-action="keydown.right->w-tabs#selectNext keydown.left->w-tabs#selectPrevious keydown.home->w-tabs#selectFirst keydown.end->w-tabs#selectLast">
@@ -41,10 +41,10 @@ import { forceFocus } from '../utils/forceFocus';
  *     <a id="tab-2" href="#panel-2" role="tab" data-w-tabs-target="trigger" data-action="w-tabs#select:prevent">Tab 2</a>
  *   </div>
  *   <div class="tab-content">
- *     <section id="panel-1" role="tabpanel" aria-labelledby="tab-1" data-w-tabs-target="panel">
+ *     <section id="panel-1" role="tabpanel" aria-labelledby="tab-1" data-w-tabs-target="panel" data-action="w-focus:focus->w-tabs#selectInside">
  *       Tab 1 content
  *     </section>
- *     <section id="panel-2" role="tabpanel" aria-labelledby="tab-2" data-w-tabs-target="panel">
+ *     <section id="panel-2" role="tabpanel" aria-labelledby="tab-2" data-w-tabs-target="panel" data-action="w-focus:focus->w-tabs#selectInside">
  *       Tab 2 content
  *     </section>
  *   </div>
@@ -70,14 +70,14 @@ export class TabsController extends Controller {
   /** Tab content panels, with role='tabpanel', showing the content for each tab. */
   declare readonly panelTargets: HTMLElement[];
   /** Any elements within the controller's scope that may select a specific panel. */
-  declare readonly triggerTargets: (HTMLButtonElement | HTMLAnchorElement)[];
+  declare readonly triggerTargets: Array<HTMLButtonElement | HTMLAnchorElement>;
   /** If true, the selected tab will sync with the URL hash and the URL hash will be checked on load for a selected tab panel (or panel contents). */
   declare readonly useLocationValue: boolean;
 
   /** The key for reading/applying history state if `locationSync` is enabled, based on the controller's identifier. */
-  historyStateKey: string = 'tabs-panel-id';
+  historyStateKey = 'tabs-panel-id';
   /** Trigger elements that are the primary tabs, with role='tab' within the role='tablist'. */
-  tabs: (HTMLButtonElement | HTMLAnchorElement)[] = [];
+  tabs: Array<HTMLButtonElement | HTMLAnchorElement> = [];
 
   declare panelTargetConnected: (target: HTMLElement) => void;
   declare panelTargetDisconnected: (target: HTMLElement) => void;
@@ -123,6 +123,9 @@ export class TabsController extends Controller {
 
     const resetTabs = debounce(() => {
       this.tabs = this.validatedTabs;
+      // Ensure hidden attribute of newly-added tabs are set/unset correctly
+      // and switch to the first panel if the active one has been removed
+      this.setInitialPanel();
     }, 10);
 
     this.panelTargetConnected = resetTabs;
@@ -169,7 +172,15 @@ export class TabsController extends Controller {
 
     const panel = panelTargets.find(({ id }) => id === currentPanelId);
 
-    if (!panel) return;
+    if (!panel) {
+      if (!previousPanelId) {
+        // Initial setup with an invalid panel id, or the currently selected tab
+        // has been removed, fall back to selecting the first panel
+        this.selectFirst();
+      }
+      // Panel not found for the new id, keep the current state as-is
+      return;
+    }
 
     // Deactivate currently active panel & set all associated triggers (not just tabs) as not selected
     // Active newly active panel & set associated triggers (not just tabs) as selected, dispatch events
@@ -327,6 +338,22 @@ export class TabsController extends Controller {
       forceFocus(target);
     }
     return id;
+  }
+
+  /**
+   * Allow selection based on an event being dispatched from inside a tab panel.
+   */
+  selectInside(event: Event) {
+    const target = event.currentTarget;
+    if (!target) return;
+    const id = this.panelTargets.find((panel) =>
+      panel.contains(target as HTMLElement),
+    )?.id;
+    if (!id) return;
+    this.select({
+      target: target as HTMLElement,
+      params: { id, focus: false },
+    });
   }
 
   /**

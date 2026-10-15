@@ -1,9 +1,13 @@
+import warnings
+
 from django.contrib.auth import get_permission_codename
 from django.contrib.auth.models import Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
+from django.db import models
 from django.forms.models import modelform_factory
 from django.urls import path
+from django.urls.converters import get_converters
 from django.utils.functional import cached_property
 from django.utils.text import capfirst
 
@@ -15,13 +19,15 @@ from wagtail.admin.admin_url_finder import (
 from wagtail.admin.panels.group import ObjectList
 from wagtail.admin.views import generic
 from wagtail.admin.views.generic import history, usage
+from wagtail.admin.viewsets.listing import ListingViewSetMixin
 from wagtail.models import ReferenceIndex
-from wagtail.permissions import ModelPermissionPolicy
+from wagtail.permissions import policy_registry, register_permission_policy
+from wagtail.utils.deprecation import RemovedInWagtail90Warning
 
 from .base import ViewSet, ViewSetGroup
 
 
-class ModelViewSet(ViewSet):
+class ModelViewSet(ListingViewSetMixin, ViewSet):
     """
     A viewset to allow listing, creating, editing and deleting model instances.
 
@@ -59,16 +65,14 @@ class ModelViewSet(ViewSet):
     #: The view class to use for the inspect view; must be a subclass of ``wagtail.admin.views.generic.InspectView``.
     inspect_view_class = generic.InspectView
 
+    #: The view class to use for the reorder view; must be a subclass of ``wagtail.admin.views.generic.ReorderView``.
+    reorder_view_class = generic.ReorderView
+
     #: The prefix of template names to look for when rendering the admin views.
     template_prefix = ""
 
     #: The number of items to display per page in the index view. Defaults to 20.
     list_per_page = 20
-
-    #: The default ordering to use for the index view.
-    #: Can be a string or a list/tuple in the same format as Django's
-    #: :attr:`~django.db.models.Options.ordering`.
-    ordering = None
 
     #: Whether to enable the inspect view. Defaults to ``False``.
     inspect_view_enabled = False
@@ -92,6 +96,15 @@ class ModelViewSet(ViewSet):
     #: Whether to enable the copy view. Defaults to ``True``.
     copy_view_enabled = True
 
+    sort_order_field = ViewSet.UNDEFINED
+    """
+    The name of an integer field on the model to use for ordering items
+    in the index view. If not set and the model has a ``sort_order_field``
+    attribute (e.g.
+    :attr:`Orderable.sort_order_field <wagtail.models.Orderable.sort_order_field>`),
+    that will be used instead. To disable reordering, set this to ``None``.
+    """
+
     def __init__(self, name=None, **kwargs):
         super().__init__(name=name, **kwargs)
         if not self.model:
@@ -104,9 +117,41 @@ class ModelViewSet(ViewSet):
         self.app_label = self.model_opts.app_label
         self.model_name = self.model_opts.model_name
 
-    @property
+        # Auto-detect sort_order_field from the model, e.g. from Orderable mixin
+        if self.sort_order_field is self.UNDEFINED and hasattr(
+            self.model, "sort_order_field"
+        ):
+            self.sort_order_field = self.model.sort_order_field
+
+    @cached_property
     def permission_policy(self):
-        return ModelPermissionPolicy(self.model)
+        """
+        The permission policy for the model.
+
+        .. versionchanged:: 8.0
+
+            This property is deprecated and will be removed in a future release.
+            Register the permission policy for the model via
+            :func:`wagtail.permissions.register_permission_policy()` instead.
+        """
+        # Upon access, this will either return an explicitly registered policy
+        # for the model, or create and register a fallback policy for the model.
+        return policy_registry.get_by_type(self.model)
+
+    @cached_property
+    def pk_path_converter(self):
+        """
+        :ref:`Path converter <topics/http/urls:path converters>` to use for
+        the model's primary key in URL patterns. Defaults to ``"int"`` for
+        ``IntegerField``, ``"uuid"`` for ``UUIDField``, and ``"str"`` for all
+        other types.
+        """
+        if isinstance(self.model_opts.pk, models.UUIDField):
+            return "uuid"
+        if isinstance(self.model_opts.pk, models.IntegerField):
+            return "int"
+        # Default to string if unknown
+        return "str"
 
     @cached_property
     def name(self):
@@ -116,11 +161,14 @@ class ModelViewSet(ViewSet):
         """
         return self.model_name
 
+    @cached_property
+    def reorder_view_enabled(self):
+        return self.sort_order_field not in {self.UNDEFINED, None}
+
     def get_common_view_kwargs(self, **kwargs):
         view_kwargs = super().get_common_view_kwargs(
             **{
                 "model": self.model,
-                "permission_policy": self.permission_policy,
                 "index_url_name": self.get_url_name("index"),
                 "index_results_url_name": self.get_url_name("index_results"),
                 "history_url_name": self.get_url_name("history"),
@@ -139,31 +187,30 @@ class ModelViewSet(ViewSet):
         return view_kwargs
 
     def get_index_view_kwargs(self, **kwargs):
-        view_kwargs = {
-            "template_name": self.index_template_name,
-            "results_template_name": self.index_results_template_name,
-            "list_display": self.list_display,
-            "list_filter": self.list_filter,
-            "list_export": self.list_export,
-            "export_headings": self.export_headings,
-            "export_filename": self.export_filename,
-            "filterset_class": self.filterset_class,
-            "search_fields": self.search_fields,
-            "search_backend_name": self.search_backend_name,
-            "paginate_by": self.list_per_page,
-            **kwargs,
-        }
-        if self.ordering:
-            view_kwargs["default_ordering"] = self.ordering
+        view_kwargs = super().get_index_view_kwargs(
+            **{
+                "template_name": self.index_template_name,
+                "results_template_name": self.index_results_template_name,
+                "search_fields": self.search_fields,
+                "search_backend_name": self.search_backend_name,
+                **kwargs,
+            }
+        )
+        if self.reorder_view_enabled:
+            view_kwargs["sort_order_field"] = self.sort_order_field
+            view_kwargs["reorder_url_name"] = self.get_url_name("reorder")
         return view_kwargs
 
     def get_add_view_kwargs(self, **kwargs):
-        return {
+        view_kwargs = {
             "panel": self._edit_handler,
             "form_class": self.get_form_class(),
             "template_name": self.create_template_name,
             **kwargs,
         }
+        if self.reorder_view_enabled:
+            view_kwargs["sort_order_field"] = self.sort_order_field
+        return view_kwargs
 
     def get_edit_view_kwargs(self, **kwargs):
         return {
@@ -205,6 +252,12 @@ class ModelViewSet(ViewSet):
 
     def get_copy_view_kwargs(self, **kwargs):
         return self.get_add_view_kwargs(**kwargs)
+
+    def get_reorder_view_kwargs(self, **kwargs):
+        return {
+            "sort_order_field": self.sort_order_field,
+            **kwargs,
+        }
 
     @property
     def index_view(self):
@@ -259,6 +312,12 @@ class ModelViewSet(ViewSet):
     @property
     def copy_view(self):
         return self.construct_view(self.copy_view_class, **self.get_copy_view_kwargs())
+
+    @property
+    def reorder_view(self):
+        return self.construct_view(
+            self.reorder_view_class, **self.get_reorder_view_kwargs()
+        )
 
     def get_templates(self, name="index", fallback=""):
         """
@@ -383,59 +442,6 @@ class ModelViewSet(ViewSet):
         )
 
     @cached_property
-    def list_display(self):
-        """
-        A list or tuple, where each item is either:
-
-        - The name of a field on the model;
-        - The name of a callable or property on the model that accepts a single
-          parameter for the model instance; or
-        - An instance of the ``wagtail.admin.ui.tables.Column`` class.
-
-        If the name refers to a database field, the ability to sort the listing
-        by the database column will be offered and the field's verbose name
-        will be used as the column header.
-
-        If the name refers to a callable or property, an ``admin_order_field``
-        attribute can be defined on it to point to the database column for
-        sorting. A ``short_description`` attribute can also be defined on the
-        callable or property to be used as the column header.
-
-        This list will be passed to the ``list_display`` attribute of the index
-        view. If left unset, the ``list_display`` attribute of the index view
-        will be used instead, which by default is defined as
-        ``["__str__", wagtail.admin.ui.tables.LocaleColumn(), wagtail.admin.ui.tables.UpdatedAtColumn()]``.
-
-        Note that the ``LocaleColumn`` is only included if the model is translatable.
-        """
-        return self.UNDEFINED
-
-    @cached_property
-    def list_filter(self):
-        """
-        A list or tuple, where each item is the name of model fields of type
-        ``BooleanField``, ``CharField``, ``DateField``, ``DateTimeField``,
-        ``IntegerField`` or ``ForeignKey``.
-        Alternatively, it can also be a dictionary that maps a field name to a
-        list of lookup expressions.
-        This will be passed as django-filter's ``FilterSet.Meta.fields``
-        attribute. See
-        `its documentation <https://django-filter.readthedocs.io/en/stable/guide/usage.html#generating-filters-with-meta-fields>`_
-        for more details.
-        If ``filterset_class`` is set, this attribute will be ignored.
-        """
-        return self.index_view_class.list_filter
-
-    @cached_property
-    def filterset_class(self):
-        """
-        A subclass of ``wagtail.admin.filters.WagtailFilterSet``, which is a
-        subclass of `django_filters.FilterSet <https://django-filter.readthedocs.io/en/stable/ref/filterset.html>`_.
-        This will be passed to the ``filterset_class`` attribute of the index view.
-        """
-        return self.UNDEFINED
-
-    @cached_property
     def search_fields(self):
         """
         The fields to use for the search in the index view.
@@ -450,23 +456,7 @@ class ModelViewSet(ViewSet):
         The name of the Wagtail search backend to use for the search in the index view.
         If set to a falsy value, the search will fall back to use Django's QuerySet API.
         """
-        return self.index_view_class.search_backend_name
-
-    @cached_property
-    def list_export(self):
-        """
-        A list or tuple, where each item is the name of a field, an attribute,
-        or a single-argument callable on the model to be exported.
-        """
-        return self.index_view_class.list_export
-
-    @cached_property
-    def export_headings(self):
-        """
-        A dictionary of export column heading overrides in the format
-        ``{field_name: heading}``.
-        """
-        return self.index_view_class.export_headings
+        return self.UNDEFINED
 
     @cached_property
     def export_filename(self):
@@ -486,7 +476,8 @@ class ModelViewSet(ViewSet):
         from wagtail.admin.menu import MenuItem
 
         def is_shown(_self, request):
-            return self.permission_policy.user_has_any_permission(
+            permission_policy = policy_registry.get_by_type(self.model)
+            return permission_policy.user_has_any_permission(
                 request.user, self.index_view_class.any_permission_required
             )
 
@@ -573,7 +564,6 @@ class ModelViewSet(ViewSet):
             "_ModelAdminURLFinder",
             (ModelAdminURLFinder,),
             {
-                "permission_policy": self.permission_policy,
                 "edit_url_name": self.get_url_name("edit"),
             },
         )
@@ -605,34 +595,76 @@ class ModelViewSet(ViewSet):
     def register_permissions(self):
         hooks.register("register_permissions", self.get_permissions_to_register)
 
+        registered_policy = policy_registry.get_by_type(self.model, fallback=False)
+        if not registered_policy:
+            # If no explicit policy was registered by now, accessing
+            # self.permission_policy will create and register a fallback policy
+            # for the model...
+            permission_policy = self.permission_policy
+            # unless the cached property was overridden with a custom one, thus
+            # it is not the same as the fallback policy for the model.
+            has_custom_policy = (
+                permission_policy is not policy_registry.get_fallback_policy(self.model)
+            )
+
+            if has_custom_policy:
+                register_permission_policy(
+                    self.model,
+                    self.permission_policy,
+                    # Use exact_class so that subclasses of the model don't inherit
+                    # the ModelPermissionPolicy of its parents, as each concrete
+                    # model has its own set of Permission records, and historically
+                    # we've created a ModelPermissionPolicy for each concrete model.
+                    exact_class=True,
+                )
+
+                warnings.warn(
+                    f"A permission policy for {self.model.__name__} was registered "
+                    f"via {self.__class__.__name__}. Please register the policy with "
+                    f"wagtail.permissions.register_permission_policy("
+                    f"{self.model.__name__}, <policy_instance>) instead.",
+                    RemovedInWagtail90Warning,
+                )
+
     def get_urlpatterns(self):
+        conv = self.pk_path_converter
         urlpatterns = [
             path("", self.index_view, name="index"),
             path("results/", self.index_results_view, name="index_results"),
             path("new/", self.add_view, name="add"),
-            path("edit/<str:pk>/", self.edit_view, name="edit"),
-            path("delete/<str:pk>/", self.delete_view, name="delete"),
-            path("history/<str:pk>/", self.history_view, name="history"),
+            path(f"edit/<{conv}:pk>/", self.edit_view, name="edit"),
+            path(f"delete/<{conv}:pk>/", self.delete_view, name="delete"),
+            path(f"history/<{conv}:pk>/", self.history_view, name="history"),
             path(
-                "history-results/<str:pk>/",
+                f"history-results/<{conv}:pk>/",
                 self.history_results_view,
                 name="history_results",
             ),
-            path("usage/<str:pk>/", self.usage_view, name="usage"),
+            path(f"usage/<{conv}:pk>/", self.usage_view, name="usage"),
         ]
+
+        if self.reorder_view_enabled:
+            urlpatterns.append(
+                path(f"reorder/<{conv}:pk>/", self.reorder_view, name="reorder")
+            )
 
         if self.inspect_view_enabled:
             urlpatterns.append(
-                path("inspect/<str:pk>/", self.inspect_view, name="inspect")
+                path(f"inspect/<{conv}:pk>/", self.inspect_view, name="inspect")
             )
 
         if self.copy_view_enabled:
-            urlpatterns.append(path("copy/<str:pk>/", self.copy_view, name="copy"))
+            urlpatterns.append(path(f"copy/<{conv}:pk>/", self.copy_view, name="copy"))
 
         return urlpatterns
 
     def on_register(self):
         super().on_register()
+        if self.pk_path_converter not in get_converters():
+            raise ImproperlyConfigured(
+                f"{self.__class__.__name__}.pk_path_converter is not a "
+                "registered path converter"
+            )
         self.register_admin_url_finder()
         self.register_reference_index()
         self.register_permissions()

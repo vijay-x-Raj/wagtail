@@ -5,6 +5,7 @@ import random
 import string
 import uuid
 
+import swapper
 from django import forms
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
@@ -36,9 +37,11 @@ from wagtail.admin.panels import (
     TabbedInterface,
     TitleFieldPanel,
 )
+from wagtail.api import APIField
 from wagtail.blocks import (
     CharBlock,
     FieldBlock,
+    IntegerBlock,
     ListBlock,
     RawHTMLBlock,
     RichTextBlock,
@@ -49,12 +52,12 @@ from wagtail.compat import HTTPMethod
 from wagtail.contrib.forms.forms import FormBuilder, WagtailAdminFormPageForm
 from wagtail.contrib.forms.models import (
     FORM_FIELD_CHOICES,
-    AbstractEmailForm,
     AbstractFormField,
     AbstractFormSubmission,
+    EmailFormMixin,
+    FormMixin,
 )
 from wagtail.contrib.forms.panels import FormSubmissionsPanel
-from wagtail.contrib.forms.views import SubmissionsListView
 from wagtail.contrib.settings.models import (
     BaseGenericSetting,
     BaseSiteSetting,
@@ -62,6 +65,7 @@ from wagtail.contrib.settings.models import (
 )
 from wagtail.contrib.sitemaps import Sitemap
 from wagtail.contrib.table_block.blocks import TableBlock
+from wagtail.contrib.typed_table_block.blocks import TypedTableBlock
 from wagtail.documents import get_document_model
 from wagtail.documents.blocks import DocumentChooserBlock
 from wagtail.documents.models import AbstractDocument, Document
@@ -73,7 +77,6 @@ from wagtail.models import (
     DraftStateMixin,
     LockableMixin,
     Orderable,
-    Page,
     PageManager,
     PagePermissionTester,
     PageQuerySet,
@@ -88,7 +91,18 @@ from wagtail.search import index
 from wagtail.snippets.blocks import SnippetChooserBlock
 from wagtail.snippets.models import register_snippet
 
-from .forms import FormClassAdditionalFieldPageForm, ValidatedPageForm
+if swapper.is_swapped("wagtailcore", "Page"):
+    from wagtail.test.basepage.models import BasePage as Page
+else:
+    from wagtail.models import Page
+
+from ...locks import WorkflowLock
+from .fields import CommentableJSONField
+from .forms import (
+    FormClassAdditionalFieldPageForm,
+    UUIDSnippetWithRelationsAPIForm,
+    ValidatedPageForm,
+)
 
 EVENT_AUDIENCE_CHOICES = (
     ("public", _("Public")),
@@ -96,7 +110,10 @@ EVENT_AUDIENCE_CHOICES = (
 )
 
 
-COMMON_PANELS = ("slug", "seo_title", "show_in_menus", "search_description")
+if swapper.is_swapped("wagtailcore", "Page"):
+    COMMON_PANELS = ("slug", "importance")
+else:
+    COMMON_PANELS = ("slug", "seo_title", "show_in_menus", "search_description")
 
 CUSTOM_PREVIEW_SIZES = [
     {
@@ -120,7 +137,7 @@ CUSTOM_PREVIEW_SIZES = [
 class LinkFields(models.Model):
     link_external = models.URLField("External link", blank=True)
     link_page = models.ForeignKey(
-        "wagtailcore.Page",
+        swapper.get_model_name("wagtailcore", "Page"),
         null=True,
         blank=True,
         related_name="+",
@@ -207,6 +224,10 @@ class SimplePage(Page):
         return "%s (simple page)" % super().get_admin_display_title()
 
 
+class NoPromotePage(Page):
+    promote_panels = []
+
+
 class MultiPreviewModesPage(Page):
     preview_templates = {
         "original": "tests/simple_page.html",
@@ -280,6 +301,10 @@ class RelatedGenericRelation(models.Model):
 class PageWithGenericRelation(Page):
     generic_relation = GenericRelation("tests.RelatedGenericRelation")
 
+    api_fields = [
+        APIField("generic_relation"),
+    ]
+
 
 class PageWithOldStyleRouteMethod(Page):
     """
@@ -323,6 +348,11 @@ class EventPageRelatedLink(TranslatableMixin, Orderable, RelatedLink):
         "tests.EventPage", related_name="related_links", on_delete=models.CASCADE
     )
 
+    api_fields = (
+        APIField("title", writable=True),
+        APIField("link_external", writable=True),
+    )
+
     class Meta(TranslatableMixin.Meta, Orderable.Meta):
         pass
 
@@ -333,8 +363,20 @@ class EventPageSpeakerAward(TranslatableMixin, Orderable, models.Model):
     )
     name = models.CharField("Award name", max_length=255)
     date_awarded = models.DateField(null=True, blank=True)
+    certificate = models.ForeignKey(
+        "wagtaildocs.Document",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="event_speaker_awards",
+    )
 
-    panels = ["name", "date_awarded"]
+    panels = ["name", "date_awarded", "certificate"]
+
+    api_fields = (
+        APIField("name", writable=True),
+        APIField("date_awarded", writable=True),
+    )
 
     class Meta(TranslatableMixin.Meta, Orderable.Meta):
         pass
@@ -368,6 +410,13 @@ class EventPageSpeaker(TranslatableMixin, Orderable, LinkFields, ClusterableMode
         MultiFieldPanel(LinkFields.panels, "Link"),
         InlinePanel("awards", label="award"),
     ]
+
+    api_fields = (
+        APIField("first_name", writable=True),
+        APIField("last_name", writable=True),
+        # A nested child relation (an InlinePanel within an InlinePanel).
+        APIField("awards", writable=True),
+    )
 
     class Meta(TranslatableMixin.Meta, Orderable.Meta):
         pass
@@ -426,9 +475,10 @@ class EventPage(Page):
         index.SearchField("location"),
         index.SearchField("body"),
         index.FilterField("url_path"),
+        index.FilterField("audience"),
     ]
 
-    password_required_template = "tests/event_page_password_required.html"
+    password_required_template = "tests/event_page_password_required.html"  # noqa: S105 -  false positive
     base_form_class = EventPageForm
 
     content_panels = [
@@ -462,6 +512,19 @@ class EventPage(Page):
         FieldPanel("feed_image"),
     ]
 
+    api_fields = (
+        APIField("date_from", writable=True),
+        APIField("audience", writable=True),
+        APIField("location", writable=True),
+        APIField("cost", writable=True),
+        APIField("related_links", writable=True),
+        # A child relation whose model uses a custom primary key name.
+        APIField("head_counts", writable=True),
+        # A reverse relation with a related_query_name that differs from
+        # its accessor (related_name).
+        APIField("speakers", writable=True),
+    )
+
     class Meta:
         permissions = [
             ("custom_see_panel_setting", "Can see the panel."),
@@ -484,6 +547,8 @@ class HeadCountRelatedModelUsingPK(models.Model):
     )
     head_count = models.IntegerField()
     panels = [FieldPanel("head_count")]
+
+    api_fields = (APIField("head_count", writable=True),)
 
 
 # Override the standard WagtailAdminPageForm to add field that is not in model
@@ -599,18 +664,16 @@ class FormField(AbstractFormField):
     page = ParentalKey("FormPage", related_name="form_fields", on_delete=models.CASCADE)
 
 
-class FormPage(AbstractEmailForm):
+class FormPage(EmailFormMixin, FormMixin, Page):
     def get_context(self, request):
         context = super().get_context(request)
         context["greeting"] = "hello world"
         return context
 
-    # This is redundant (SubmissionsListView is the default view class), but importing
-    # SubmissionsListView in this models.py helps us to confirm that this recipe
-    # https://docs.wagtail.org/en/stable/reference/contrib/forms/customization.html#customise-form-submissions-listing-in-wagtail-admin
-    # works without triggering circular dependency issues -
-    # see https://github.com/wagtail/wagtail/issues/6265
-    submissions_list_view_class = SubmissionsListView
+    def get_submissions_list_view_class(self):
+        from wagtail.contrib.forms.views import SubmissionsListView
+
+        return SubmissionsListView
 
     content_panels = [
         TitleFieldPanel("title", classname="title"),
@@ -668,7 +731,7 @@ class JadeFormField(AbstractFormField):
     )
 
 
-class JadeFormPage(AbstractEmailForm):
+class JadeFormPage(EmailFormMixin, FormMixin, Page):
     template = "tests/form_page.jade"
 
     content_panels = [
@@ -694,9 +757,9 @@ class RedirectFormField(AbstractFormField):
     )
 
 
-class FormPageWithRedirect(AbstractEmailForm):
+class FormPageWithRedirect(EmailFormMixin, FormMixin, Page):
     thank_you_redirect_page = models.ForeignKey(
-        "wagtailcore.Page",
+        swapper.get_model_name("wagtailcore", "Page"),
         null=True,
         blank=True,
         on_delete=models.SET_NULL,
@@ -750,7 +813,7 @@ class FormPageWithCustomSubmissionForm(WagtailAdminFormPageForm):
         return cleaned_data
 
 
-class FormPageWithCustomSubmission(AbstractEmailForm):
+class FormPageWithCustomSubmission(EmailFormMixin, FormMixin, Page):
     """
     A ``FormPage`` with a custom FormSubmission and other extensive customizations:
 
@@ -811,11 +874,7 @@ class FormPageWithCustomSubmission(AbstractEmailForm):
         return form_submission
 
     def serve(self, request, *args, **kwargs):
-        if (
-            self.get_submission_class()
-            .objects.filter(page=self, user__pk=request.user.pk)
-            .exists()
-        ):
+        if self.get_submissions().filter(user__pk=request.user.pk).exists():
             return TemplateResponse(request, self.template, self.get_context(request))
 
         return super().serve(request, *args, **kwargs)
@@ -869,7 +928,7 @@ class FormFieldForCustomListViewPage(AbstractFormField):
     )
 
 
-class FormPageWithCustomSubmissionListView(AbstractEmailForm):
+class FormPageWithCustomSubmissionListView(EmailFormMixin, FormMixin, Page):
     """Form Page with customised submissions listing view"""
 
     intro = RichTextField(blank=True)
@@ -1014,7 +1073,7 @@ class FormBuilderWithCustomWidget(FormBuilder):
         return super().create_hidden_field(field, options)
 
 
-class FormPageWithCustomFormBuilder(AbstractEmailForm):
+class FormPageWithCustomFormBuilder(EmailFormMixin, FormMixin, Page):
     """
     A Form page that has a custom form builder and uses a custom
     form field model with additional field_type choices.
@@ -1039,7 +1098,9 @@ class FormPageWithCustomFormBuilder(AbstractEmailForm):
 # Snippets
 class AdvertPlacement(models.Model):
     page = ParentalKey(
-        "wagtailcore.Page", related_name="advert_placements", on_delete=models.CASCADE
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="advert_placements",
+        on_delete=models.CASCADE,
     )
     advert = models.ForeignKey(
         "tests.Advert", related_name="+", on_delete=models.CASCADE
@@ -1065,6 +1126,12 @@ class Advert(ClusterableModel):
         FieldPanel("tags"),
     ]
 
+    api_fields = (
+        APIField("url", writable=True),
+        APIField("text", writable=True),
+        APIField("tags", writable=True),
+    )
+
     def __str__(self):
         return self.text
 
@@ -1082,6 +1149,11 @@ class AdvertWithCustomPrimaryKey(ClusterableModel):
         FieldPanel("text"),
     ]
 
+    api_fields = (
+        APIField("url", writable=True),
+        APIField("text", writable=True),
+    )
+
     def __str__(self):
         return self.text
 
@@ -1089,7 +1161,7 @@ class AdvertWithCustomPrimaryKey(ClusterableModel):
 register_snippet(AdvertWithCustomPrimaryKey)
 
 
-class AdvertWithCustomUUIDPrimaryKey(index.Indexed, ClusterableModel):
+class AdvertWithCustomUUIDPrimaryKey(index.Indexed, PreviewableMixin, ClusterableModel):
     advert_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     url = models.URLField(null=True, blank=True)
     text = models.CharField(max_length=255)
@@ -1108,8 +1180,130 @@ class AdvertWithCustomUUIDPrimaryKey(index.Indexed, ClusterableModel):
     def __str__(self):
         return self.text
 
+    def get_preview_template(self, request, mode_name):
+        return "tests/previewable_model.html"
+
 
 register_snippet(AdvertWithCustomUUIDPrimaryKey)
+
+
+class UUIDSnippetWithRelationsSection(models.Model):
+    snippet = ParentalKey(
+        "UUIDSnippetWithRelations", related_name="sections", on_delete=models.CASCADE
+    )
+    caption = models.CharField(max_length=255, blank=True)
+    link_external = models.URLField(blank=True)
+    link_document = models.ForeignKey(
+        "wagtaildocs.Document", null=True, blank=True, on_delete=models.CASCADE
+    )
+    internal_note = models.CharField(max_length=255, blank=True)
+
+    def clean(self):
+        if not self.link_external and not self.link_document:
+            raise ValidationError(
+                "You must provide a related document or an external URL"
+            )
+
+    api_fields = (
+        APIField("caption", writable=True),
+        APIField("link_external", writable=True),
+        APIField("link_document", writable=True),
+        APIField("internal_note"),  # listed but not writable
+    )
+
+    panels = [
+        FieldPanel("caption"),
+        FieldPanel("link_external"),
+        FieldPanel("link_document"),
+    ]
+
+
+class UUIDSnippetWithRelations(index.Indexed, ClusterableModel):
+    """FK, StreamField, rich text, and child-relation coverage, with a UUID PK."""
+
+    api_base_form_class = UUIDSnippetWithRelationsAPIForm
+
+    uuid = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    text = models.CharField(max_length=255)
+    subtitle = models.CharField(max_length=255, blank=True)
+    intro = models.CharField(max_length=255, blank=True)
+    rich_body = RichTextField(
+        blank=True,
+        features=["image", "italic", "link", "quotation", "embed"],
+    )
+    feed_image = models.ForeignKey(
+        Image,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    body = StreamField(
+        [
+            ("text", CharBlock()),
+            ("rich_text", RichTextBlock()),
+            ("image", ImageChooserBlock()),
+            (
+                "product",
+                StructBlock(
+                    [
+                        ("name", CharBlock()),
+                        ("price", CharBlock()),
+                    ]
+                ),
+            ),
+            ("raw_html", RawHTMLBlock()),
+            (
+                "books",
+                StreamBlock(
+                    [
+                        ("title", CharBlock()),
+                        ("author", CharBlock()),
+                    ]
+                ),
+            ),
+            (
+                "title_list",
+                ListBlock(CharBlock()),
+            ),
+            ("image_with_alt", ImageBlock()),
+        ],
+        blank=True,
+    )
+
+    @property
+    def display_text(self):
+        return f"{self.text} ({self.subtitle})" if self.subtitle else self.text
+
+    # `intro` is a real field deliberately left out of api_fields entirely.
+    api_fields = (
+        APIField("text", writable=True),
+        APIField("subtitle"),  # listed but not writable
+        APIField("display_text"),  # a property, not a real field
+        APIField("rich_body", writable=True),
+        APIField("feed_image", writable=True),
+        APIField("body", writable=True),
+        APIField("sections", writable=True),
+    )
+
+    panels = [
+        FieldPanel("text"),
+        FieldPanel("subtitle"),
+        FieldPanel("rich_body"),
+        FieldPanel("feed_image"),
+        FieldPanel("body"),
+        InlinePanel("sections", label="section"),
+    ]
+
+    search_fields = [
+        index.SearchField("text"),
+    ]
+
+    def __str__(self):
+        return self.text
+
+
+register_snippet(UUIDSnippetWithRelations)
 
 
 class AdvertWithTabbedInterface(models.Model):
@@ -1161,9 +1355,18 @@ register_snippet(ModelWithCustomManager)
 class RevisableModel(RevisionMixin, models.Model):
     text = models.TextField()
 
+    def __str__(self):
+        return self.text
+
 
 class RevisableChildModel(RevisableModel):
     secret_text = models.TextField(blank=True, default="")
+
+    api_fields = (
+        APIField("id"),
+        APIField("text", writable=True),
+        APIField("secret_text", writable=True),
+    )
 
     # The edit_handler is defined on the viewset
 
@@ -1191,6 +1394,8 @@ class DraftStateCustomPrimaryKeyModel(DraftStateMixin, RevisionMixin, models.Mod
         FieldPanel("first_published_at"),
         PublishingPanel(),
     ]
+
+    api_fields = (APIField("text", writable=True),)
 
     def __str__(self):
         return self.text
@@ -1301,13 +1506,14 @@ class FullFeaturedSnippet(
     LockableMixin,
     RevisionMixin,
     TranslatableMixin,
+    Orderable,
     index.Indexed,
-    models.Model,
+    ClusterableModel,
 ):
     class CountryCode(models.TextChoices):
-        INDONESIA = "ID"
-        PHILIPPINES = "PH"
-        UNITED_KINGDOM = "UK"
+        INDONESIA = "ID", "Indonesia"
+        PHILIPPINES = "PH", "Philippines"
+        UNITED_KINGDOM = "UK", "United Kingdom"
 
     text = models.TextField()
     country_code = models.CharField(
@@ -1339,11 +1545,20 @@ class FullFeaturedSnippet(
 
     panels = ["text", "country_code", "some_number"]
 
+    api_fields = (
+        APIField("text", writable=True),
+        APIField("country_code", writable=True),
+        APIField("some_number", writable=True),
+    )
+
     search_fields = [
         index.SearchField("text"),
         index.AutocompleteField("text"),
         index.FilterField("text"),
         index.FilterField("country_code"),
+        index.FilterField("locale"),
+        index.FilterField("translation_key"),
+        index.FilterField("id"),
     ]
 
     def __str__(self):
@@ -1367,6 +1582,30 @@ class FullFeaturedSnippet(
     class Meta(TranslatableMixin.Meta):
         verbose_name = "full-featured snippet"
         verbose_name_plural = "full-featured snippets"
+
+
+class RevisableCluster(RevisionMixin, ClusterableModel):
+    text = models.TextField()
+
+    panels = ["text", "children"]
+
+    def __str__(self):
+        return self.text
+
+
+class RevisableClusterChild(models.Model):
+    parent = ParentalKey(
+        RevisableCluster,
+        related_name="children",
+        on_delete=models.CASCADE,
+    )
+    text = models.TextField()
+
+    def __str__(self):
+        return self.text
+
+
+register_snippet(RevisableCluster)
 
 
 def get_default_advert():
@@ -1421,7 +1660,7 @@ class VariousOnDeleteModel(models.Model):
         related_name="+",
     )
     protected_page = models.ForeignKey(
-        "wagtailcore.Page",
+        swapper.get_model_name("wagtailcore", "Page"),
         on_delete=models.PROTECT,
         null=True,
         blank=True,
@@ -1482,12 +1721,20 @@ class StandardIndex(Page):
 
     # A custom panel setup where all Promote fields are placed in the Content tab instead;
     # we use this to test that the 'promote' tab is left out of the output when empty
-    content_panels = [
-        TitleFieldPanel("title", classname="title"),
-        FieldPanel("seo_title"),
-        FieldPanel("slug"),
-        InlinePanel("advert_placements", heading="Adverts", label="advert"),
-    ]
+    if swapper.is_swapped("wagtailcore", "Page"):
+        content_panels = [
+            TitleFieldPanel("title", classname="title"),
+            FieldPanel("importance"),
+            FieldPanel("slug"),
+            InlinePanel("advert_placements", heading="Adverts", label="advert"),
+        ]
+    else:
+        content_panels = [
+            TitleFieldPanel("title", classname="title"),
+            FieldPanel("seo_title"),
+            FieldPanel("slug"),
+            InlinePanel("advert_placements", heading="Adverts", label="advert"),
+        ]
 
     promote_panels = []
 
@@ -1593,7 +1840,9 @@ class SingletonPageViaMaxCount(Page):
 
 class PageChooserModel(models.Model):
     page = models.ForeignKey(
-        "wagtailcore.Page", help_text="help text", on_delete=models.CASCADE
+        swapper.get_model_name("wagtailcore", "Page"),
+        help_text="help text",
+        on_delete=models.CASCADE,
     )
 
 
@@ -1741,8 +1990,10 @@ class ExtendedImageChooserBlock(ImageChooserBlock):
 
     def get_api_representation(self, value, context=None):
         image_id = super().get_api_representation(value, context=context)
-        if "request" in context and context["request"].query_params.get(
-            "extended", False
+        if (
+            context
+            and context.get("request")
+            and context["request"].GET.get("extended", False)
         ):
             return {"id": image_id, "title": value.title}
         return image_id
@@ -1778,10 +2029,20 @@ class StreamPage(Page):
                 ListBlock(CharBlock()),
             ),
             ("image_with_alt", ImageBlock()),
+            ("table", TableBlock()),
+            (
+                "typed_table",
+                TypedTableBlock(
+                    [
+                        ("text", CharBlock()),
+                        ("number", IntegerBlock()),
+                    ]
+                ),
+            ),
         ],
     )
 
-    api_fields = ("body",)
+    api_fields = (APIField("body", writable=True),)
 
     content_panels = [
         TitleFieldPanel("title"),
@@ -1920,26 +2181,44 @@ class TestPermissionedSiteSetting(BaseSiteSetting):
 @register_setting
 class ImportantPagesSiteSetting(BaseSiteSetting):
     sign_up_page = models.ForeignKey(
-        "wagtailcore.Page", related_name="+", null=True, on_delete=models.SET_NULL
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="+",
+        null=True,
+        on_delete=models.SET_NULL,
     )
     general_terms_page = models.ForeignKey(
-        "wagtailcore.Page", related_name="+", null=True, on_delete=models.SET_NULL
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="+",
+        null=True,
+        on_delete=models.SET_NULL,
     )
     privacy_policy_page = models.ForeignKey(
-        "wagtailcore.Page", related_name="+", null=True, on_delete=models.SET_NULL
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="+",
+        null=True,
+        on_delete=models.SET_NULL,
     )
 
 
 @register_setting(name="important-pages-generic-setting")
 class ImportantPagesGenericSetting(BaseGenericSetting):
     sign_up_page = models.ForeignKey(
-        "wagtailcore.Page", related_name="+", null=True, on_delete=models.SET_NULL
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="+",
+        null=True,
+        on_delete=models.SET_NULL,
     )
     general_terms_page = models.ForeignKey(
-        "wagtailcore.Page", related_name="+", null=True, on_delete=models.SET_NULL
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="+",
+        null=True,
+        on_delete=models.SET_NULL,
     )
     privacy_policy_page = models.ForeignKey(
-        "wagtailcore.Page", related_name="+", null=True, on_delete=models.SET_NULL
+        swapper.get_model_name("wagtailcore", "Page"),
+        related_name="+",
+        null=True,
+        on_delete=models.SET_NULL,
     )
 
     class Meta:
@@ -2017,6 +2296,12 @@ class ManyToManyBlogPage(Page):
         FieldPanel("first_published_at"),
     ]
 
+    api_fields = [
+        APIField("body", writable=True),
+        APIField("adverts", writable=True),
+        APIField("blog_categories", writable=True),
+    ]
+
 
 class OneToOnePage(Page):
     """
@@ -2024,9 +2309,15 @@ class OneToOnePage(Page):
     """
 
     body = RichTextBlock(blank=True)
-    page_ptr = models.OneToOneField(
-        Page, parent_link=True, related_name="+", on_delete=models.CASCADE
-    )
+
+    if swapper.is_swapped("wagtailcore", "Page"):
+        basepage_ptr = models.OneToOneField(
+            Page, parent_link=True, related_name="+", on_delete=models.CASCADE
+        )
+    else:
+        page_ptr = models.OneToOneField(
+            Page, parent_link=True, related_name="+", on_delete=models.CASCADE
+        )
 
 
 class GenericSnippetPage(Page):
@@ -2119,6 +2410,8 @@ class DefaultRichTextFieldPage(Page):
         FieldPanel("body"),
     ]
 
+    api_fields = (APIField("body", writable=True),)
+
 
 class DefaultRichBlockFieldPage(Page):
     body = StreamField(
@@ -2128,6 +2421,8 @@ class DefaultRichBlockFieldPage(Page):
     )
 
     content_panels = Page.content_panels + [FieldPanel("body")]
+
+    api_fields = (APIField("body", writable=True),)
 
 
 class CustomRichTextFieldPage(Page):
@@ -2143,6 +2438,10 @@ class CustomRichBlockFieldPage(Page):
     body = StreamField(
         [
             ("rich_text", RichTextBlock(editor="custom")),
+            (
+                "rich_text_limited",
+                RichTextBlock(features=["quotation", "embed"]),
+            ),
         ],
     )
 
@@ -2150,6 +2449,8 @@ class CustomRichBlockFieldPage(Page):
         TitleFieldPanel("title", classname="title"),
         FieldPanel("body"),
     ]
+
+    api_fields = (APIField("body", writable=True),)
 
 
 class RichTextFieldWithFeaturesPage(Page):
@@ -2159,6 +2460,8 @@ class RichTextFieldWithFeaturesPage(Page):
         TitleFieldPanel("title", classname="title"),
         FieldPanel("body"),
     ]
+
+    api_fields = (APIField("body", writable=True),)
 
 
 # a page that only contains RichTextField within an InlinePanel,
@@ -2448,6 +2751,18 @@ class UserApprovalTask(Task):
         return "Only a specific user can approve this task"
 
 
+class CustomWorkflowLock(WorkflowLock):
+    def get_message(self, user):
+        return "If there is a door, there must be a key"
+
+
+class CustomLockTask(Task):
+    lock_class = CustomWorkflowLock
+
+    def locked_for_user(self, obj, user):
+        return True
+
+
 # StreamField media definitions must not be evaluated at startup (e.g. during system checks) -
 # these may fail if e.g. ManifestStaticFilesStorage is in use and collectstatic has not been run.
 # Check this with a media definition that deliberately errors; if media handling is not set up
@@ -2572,10 +2887,13 @@ class GenericSnippetNoFieldIndexPage(GenericSnippetPage):
     snippet_content_type_nonindexed.wagtail_reference_index_ignore = True
 
 
+QUOTE_CHRS = '":/_#?;@&=+$,"[]<>%\n\\'
+QUOTABLE_PK = QUOTE_CHRS + "a1"
+
+
 def random_quotable_pk():
-    quote_chrs = '":/_#?;@&=+$,"[]<>%\n\\'
-    components = (quote_chrs, string.ascii_letters, string.digits)
-    return "".join(random.choice(components[i % len(components)]) for i in range(10))
+    components = (QUOTE_CHRS, string.ascii_letters, string.digits)
+    return "".join(random.choice(components[i % len(components)]) for i in range(10))  # noqa: S311 - random not used cryptographically
 
 
 # Models to be registered with a ModelViewSet
@@ -2587,6 +2905,8 @@ class FeatureCompleteToy(index.Indexed, models.Model):
     )
     name = models.CharField(max_length=255)
     release_date = models.DateField(default=datetime.date.today)
+    sort_order = models.IntegerField(null=True, blank=True)
+    sort_order_field = "sort_order"
 
     search_fields = [
         index.SearchField("name"),
@@ -2676,3 +2996,17 @@ class RequiredDatePage(Page):
         TitleFieldPanel("title", classname="title"),
         FieldPanel("deadline"),
     ]
+
+
+class CommentableJSONPage(Page):
+    commentable_body = CommentableJSONField()
+    uncommentable_body = models.JSONField()
+    stream_body = StreamField(
+        [
+            ("text", CharBlock()),
+        ]
+    )
+
+
+class HeadlessForm(FormMixin, Page):
+    pass

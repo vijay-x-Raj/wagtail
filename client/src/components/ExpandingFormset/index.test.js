@@ -86,6 +86,12 @@ describe('ExpandingFormset', () => {
     ).toHaveLength(3);
 
     expect(newFormHtml).toMatchSnapshot();
+
+    document
+      .getElementById(`${prefix}-ADD`)
+      .dispatchEvent(new MouseEvent('click'));
+
+    expect(handleLoadedEvent).toHaveBeenCalledTimes(2);
   });
 
   it('should not add an expanded item if the add button is disabled', () => {
@@ -154,6 +160,9 @@ describe('ExpandingFormset', () => {
   });
 
   it('should replace the __prefix__ correctly for nested formset templates', () => {
+    const handleLoadedEvent = jest.fn();
+    document.addEventListener('custom:loaded', handleLoadedEvent);
+
     const prefix = 'id_venues';
     const nestedPrefix = 'events';
 
@@ -171,6 +180,19 @@ describe('ExpandingFormset', () => {
     <input type="text" name="venues-__prefix__-events-__prefix__-name" id="id_venues-__prefix__-events-__prefix__-name">
   </fieldset>
 </template>
+    `;
+
+    const nestedScript = /* html */ `
+      <script>
+        document.dispatchEvent(
+          new CustomEvent('custom:loaded', {
+            bubbles: true,
+            detail: JSON.parse(
+              "{\\u0022prefix1\\u0022: \\u0022${prefix}-__prefix__-${nestedPrefix}-__prefix__-testelement1\\u0022, \\u0022prefix2\\u0022: \\u0022${prefix}-__prefix__-${nestedPrefix}-__prefix__-testelement2\\u0022}",
+            ),
+          }),
+        );
+      </script>
     `;
 
     document.body.innerHTML = `
@@ -199,6 +221,7 @@ describe('ExpandingFormset', () => {
           <input type="hidden" name="form_fields-__prefix__-DELETE" id="id_form_fields-__prefix__-DELETE">
         </li>
         ${nestedTemplate}
+        ${nestedScript}
       </template>
     </div>`;
 
@@ -249,5 +272,47 @@ describe('ExpandingFormset', () => {
     expect(newTemplateHtml).toContain(
       '<input type="text" name="venues-2-events-__prefix__-name" id="id_venues-2-events-__prefix__-name">',
     );
+
+    expect(handleLoadedEvent).toHaveBeenCalledTimes(1);
+    const detail = handleLoadedEvent.mock.calls[0][0].detail;
+    // Both first occurences of __prefix__ should be replaced with '2', even if
+    // they are in escaped JSON within a script tag.
+    expect(detail.prefix1).toEqual(
+      `${prefix}-2-${nestedPrefix}-__prefix__-testelement1`,
+    );
+    expect(detail.prefix2).toEqual(
+      `${prefix}-2-${nestedPrefix}-__prefix__-testelement2`,
+    );
+  });
+
+  it('should support legacy inline and external scripts with standard types', () => {
+    const handleTypedEvent = jest.fn();
+    document.addEventListener('custom:typed-loaded', handleTypedEvent);
+
+    const prefix = 'id_scripts_form';
+    document.body.innerHTML = `
+    <div id="content">
+      <input type="hidden" name="scripts-TOTAL_FORMS" value="0" id="${prefix}-TOTAL_FORMS">
+      <ul id="${prefix}-FORMS"></ul>
+      <button class="button" id="${prefix}-ADD" type="button">Add</button>
+      <template id="${prefix}-EMPTY_FORM_TEMPLATE">
+        <li id="item-__prefix__">
+          <input type="text" name="item-__prefix__-name">
+        </li>
+        <script type="text/javascript; charset=utf-8">document.dispatchEvent(new CustomEvent('custom:typed-loaded', { bubbles: true }));</script>
+        <script src="/static/custom-widget.js"></script>
+      </template>
+    </div>`;
+
+    new ExpandingFormset(prefix);
+
+    document.getElementById(`${prefix}-ADD`).click();
+
+    expect(handleTypedEvent).toHaveBeenCalledTimes(1);
+    const container = document.getElementById(`${prefix}-FORMS`);
+    const externalScript = container.querySelector(
+      'script[src="/static/custom-widget.js"]',
+    );
+    expect(externalScript).not.toBeNull();
   });
 });

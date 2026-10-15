@@ -35,7 +35,7 @@ For more information, see the Django documentation for the [application director
 
 The data/content entered into each page is accessed/output through Django's `{{ double-brace }}` notation. Each field from the model must be accessed by prefixing `page.`. For example the page title `{{ page.title }}` or an author field `{{ page.author }}`.
 
-A custom variable name can be configured on the page model {attr}`wagtail.models.Page.context_object_name`. If a custom name is defined, `page` is still available for use in shared templates.
+A custom variable name can be configured on the page model {attr}`wagtail.models.AbstractPage.context_object_name`. If a custom name is defined, `page` is still available for use in shared templates.
 
 Additionally, `request.` is available and contains Django's request object.
 
@@ -163,7 +163,13 @@ As Wagtail does not impose any styling of its own on templates, images, and embe
 
 where `body` is a container element in your template surrounding the images.
 
-Making embedded media resizable is also possible, but typically requires custom style rules matching the media's aspect ratio. To assist in this, Wagtail provides built-in support for responsive embeds, which can be enabled by setting `WAGTAILEMBEDS_RESPONSIVE_HTML = True` in your project settings. This adds a CSS class of `responsive-object` and an inline `padding-bottom` style to the embed, to be used in conjunction with the following CSS:
+Making embedded media resizable is also possible, but typically requires custom style rules matching the media's aspect ratio. To assist in this, Wagtail provides built-in support for responsive embeds, which can be enabled by setting `WAGTAILEMBEDS_RESPONSIVE_HTML = True` in your project settings. This adds a CSS class of `responsive-object` and an inline `padding-bottom` style to the embed:
+
+```{literalinclude} ../../wagtail/embeds/templates/wagtailembeds/embed_frontend.html
+:language: html+django
+```
+
+The built-in template (`wagtailembeds/embed_frontend.html`) above is to be used in conjunction with the following CSS:
 
 ```css
 .responsive-object {
@@ -181,13 +187,15 @@ Making embedded media resizable is also possible, but typically requires custom 
 }
 ```
 
+For sites enforcing a Content Security Policy, you can override the `wagtailembeds/embed_frontend.html` template to apply the inline styles via a `<style>` tag with a `nonce` attribute.
+
 ## Internal links (tag)
 
 (pageurl_tag)=
 
 ### `pageurl`
 
-Takes a Page object and returns a relative URL (`/foo/bar/`) if within the same Site as the current page, or absolute (`http://example.com/foo/bar/`) if not.
+Takes a Page object and returns a relative URL (`/foo/bar/`) if within the same Site as the current page, or absolute (`https://example.com/foo/bar/`) if not.
 
 ```html+django
 {% load wagtailcore_tags %}
@@ -213,7 +221,7 @@ A `fallback` keyword argument can be provided - this can be a URL string, a name
 
 ### `fullpageurl`
 
-Takes a Page object and returns its absolute URL (`http://example.com/foo/bar/`).
+Takes a Page object and returns its absolute URL (`https://example.com/foo/bar/`).
 
 ```html+django
 {% load wagtailcore_tags %}
@@ -315,7 +323,7 @@ The user bar is also available as a [template component](template_components), w
 
 ## Varying output between preview and live
 
-Sometimes you may wish to vary the template output depending on whether the page is being previewed or viewed live. For example, if you have visitor-tracking code such as Google Analytics in place on your site, it's a good idea to leave this out when previewing, so that editor activity doesn't appear in your analytics reports. Wagtail provides a `request.is_preview` variable to distinguish between preview and live:
+Sometimes you may wish to vary the template output depending on whether the page is being previewed or viewed live. For example, if you have visitor-tracking code such as Google Analytics in place on your site, it's a good idea to leave this out when previewing, so that editor activity doesn't appear in your analytics reports. Wagtail provides the `request.is_preview` variable. The `is_preview` flag is used to distinguish between preview and live content:
 
 ```html+django
 {% if not request.is_preview %}
@@ -327,7 +335,21 @@ Sometimes you may wish to vary the template output depending on whether the page
 ```
 
 If the page is being previewed, `request.preview_mode` can be used to determine the specific preview mode being used,
-if the page supports [multiple preview modes](wagtail.models.Page.preview_modes).
+if the page supports [multiple preview modes](wagtail.models.AbstractPage.preview_modes).
+
+(custom_rendering_in_preview_panel)=
+
+### Customizing rendering in the preview panel
+
+Wagtail provides a `request.in_preview_panel` variable to customize rendering specifically within the preview panel. The `in_preview_panel` attribute indicates that the page is being rendered inside the panel. The live preview panel uses an iframe to display the preview in the editor page. It is help for editors to configure the rendered page so links open outside of the iframe. To achieve this, add a `<base>` tag within your `<head>` element:
+
+```html+django
+{% if request.in_preview_panel %}
+    <base target="_blank">
+{% endif %}
+```
+
+This will make all links in the live preview panel open in a new tab. New Wagtail projects created through the `wagtail start` command already include this change in the base template.
 
 (template_fragment_caching)=
 

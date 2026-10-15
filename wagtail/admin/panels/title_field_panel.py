@@ -1,7 +1,7 @@
 from django.utils.text import format_lazy
 from django.utils.translation import gettext_lazy
 
-from wagtail.models import Page
+from wagtail.models import AbstractPage
 
 from .field_panel import FieldPanel
 
@@ -28,9 +28,11 @@ class TitleFieldPanel(FieldPanel):
         apply_if_live=False,
         classname="title",
         placeholder=True,
-        targets=["slug"],
+        targets=None,
         **kwargs,
     ):
+        if targets is None:
+            targets = ["slug"]
         kwargs["classname"] = classname
         self.apply_if_live = apply_if_live
         self.placeholder = placeholder
@@ -53,11 +55,9 @@ class TitleFieldPanel(FieldPanel):
             "keyup->w-sync#apply",
         ]
 
-        def get_context_data(self, parent_context=None):
-            field = self.bound_field.field
-            if field and not self.read_only:
-                field.widget.attrs.update(**self.get_attrs())
-            return super().get_context_data(parent_context)
+        def get_editable_context_data(self):
+            self.bound_field.field.widget.attrs.update(**self.get_attrs())
+            return super().get_editable_context_data()
 
         def get_attrs(self):
             """
@@ -103,7 +103,7 @@ class TitleFieldPanel(FieldPanel):
             if placeholder is True:
                 title = gettext_lazy("Title")
 
-                if issubclass(self.panel.model, Page):
+                if issubclass(self.panel.model, AbstractPage):
                     title = gettext_lazy("Page title")
 
                 return format_lazy("{title}*", title=title)

@@ -1,3 +1,4 @@
+import swapper
 from django import forms
 from django.conf import settings
 from django.contrib.auth.models import Group
@@ -200,7 +201,7 @@ class WorkflowState(models.Model):
 
     def resume(self, user=None):
         """Put a STATUS_NEEDS_CHANGES workflow state back into STATUS_IN_PROGRESS, and restart the current task"""
-        from wagtail.models import Page
+        from wagtail.models import AbstractPage
 
         if self.status != self.STATUS_NEEDS_CHANGES:
             raise PermissionDenied
@@ -211,7 +212,7 @@ class WorkflowState(models.Model):
         self.save()
 
         instance = self.content_object
-        if isinstance(instance, Page):
+        if isinstance(instance, AbstractPage):
             instance = self.content_object.specific
 
         log(
@@ -251,7 +252,7 @@ class WorkflowState(models.Model):
                 and "approve"
                 in [
                     action[0]
-                    for action in self.current_task_state.task.get_actions(
+                    for action in self.current_task_state.task.specific.get_actions(
                         self.content_object, user
                     )
                 ]
@@ -323,7 +324,7 @@ class WorkflowState(models.Model):
 
     def cancel(self, user=None):
         """Cancels the workflow state"""
-        from wagtail.models import Page
+        from wagtail.models import AbstractPage
 
         if self.status not in (self.STATUS_IN_PROGRESS, self.STATUS_NEEDS_CHANGES):
             raise PermissionDenied
@@ -331,7 +332,7 @@ class WorkflowState(models.Model):
         self.save()
 
         instance = self.content_object
-        if isinstance(instance, Page):
+        if isinstance(instance, AbstractPage):
             instance = self.content_object.specific
 
         log(
@@ -601,9 +602,7 @@ class AbstractWorkflow(ClusterableModel):
         """
         Returns a queryset of all the pages that this Workflow applies to.
         """
-        from wagtail.models import Page
-
-        pages = Page.objects.none()
+        pages = swapper.load_model("wagtailcore", "Page").objects.none()
 
         for workflow_page in self.workflow_pages.all():
             pages |= workflow_page.get_pages()
@@ -665,6 +664,8 @@ class Task(SpecificMixin, models.Model):
         ),
     )
     objects = TaskManager()
+
+    lock_class = WorkflowLock
 
     admin_form_fields = ["name"]
     admin_form_readonly_on_edit_fields = ["name"]
@@ -1179,9 +1180,6 @@ class WorkflowMixin(models.Model):
     to this model. If the feature is desired, subclasses can define their own
     ``GenericRelation`` to ``WorkflowState`` with a custom
     ``related_query_name``.
-
-    .. versionadded:: 7.1
-        The default ``GenericRelation`` :attr:`~wagtail.models.WorkflowMixin._workflow_states` was added.
     """
 
     class Meta:
@@ -1363,10 +1361,11 @@ class WorkflowMixin(models.Model):
     def get_lock(self):
         # Standard locking should take precedence over workflow locking
         # because it's possible for both to be used at the same time
-        lock = super().get_lock()
-        if lock:
+        if lock := super().get_lock():
             return lock
 
-        current_workflow_task = self.current_workflow_task
-        if current_workflow_task:
-            return WorkflowLock(self, current_workflow_task)
+        if current_workflow_task := self.current_workflow_task:
+            lock_class = current_workflow_task.lock_class
+            return lock_class(self, current_workflow_task)
+
+        return None

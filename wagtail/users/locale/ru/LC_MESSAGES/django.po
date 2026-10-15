@@ -6,7 +6,7 @@
 # eb5b5ee62bf6428e621432b9e62de6b8_d17f633, 2014
 # Andrei Satsevich, 2023
 # Andrei Satsevich, 2023
-# Andrei Satsevich, 2023-2024
+# Andrei Satsevich, 2023-2024,2026
 # Andrei “Talkerbox” Audzei <bigtalkerbox@gmail.com>, 2016
 # Andrei “Talkerbox” Audzei <bigtalkerbox@gmail.com>, 2016
 # Andrei “Talkerbox” Audzei <bigtalkerbox@gmail.com>, 2016
@@ -20,6 +20,7 @@
 # sergeybe <sergeybe@gmail.com>, 2020
 # Sergey Komarov <sjkomarov@gmail.com>, 2014
 # Tatsiana Tsygan <art.tatsiana@gmail.com>, 2018
+# Twixxik, 2025
 # Vassily <zuber.kg@gmail.com>, 2017
 # Vassily <zuber.kg@gmail.com>, 2017
 # Влад <integration.into.society@gmail.com>, 2022
@@ -32,9 +33,9 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Wagtail\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2025-07-24 16:20+0200\n"
+"POT-Creation-Date: 2026-08-13 15:42+0100\n"
 "PO-Revision-Date: 2014-02-19 11:54+0000\n"
-"Last-Translator: Никита Викторович <hnknta@gmail.com>, 2014\n"
+"Last-Translator: Andrei Satsevich, 2023-2024,2026\n"
 "Language-Team: Russian (http://app.transifex.com/torchbox/wagtail/language/"
 "ru/)\n"
 "MIME-Version: 1.0\n"
@@ -170,13 +171,28 @@ msgid "density"
 msgstr "плотность"
 
 msgid "Keyboard shortcuts"
-msgstr "Горячие клавиши"
+msgstr "Сочетания клавиш"
+
+msgid "Enable custom keyboard shortcuts specific to Wagtail."
+msgstr "Включить пользовательские сочетания клавиш для Wagtail."
 
 msgid "user profile"
 msgstr "профиль пользователя"
 
 msgid "user profiles"
 msgstr "профили пользователя"
+
+msgid "Copied to clipboard"
+msgstr "Скопировано в буфер обмена"
+
+msgid "Status: "
+msgstr "Статус:"
+
+msgid "Active"
+msgstr "Активный"
+
+msgid "View history"
+msgstr "Посмотреть историю"
 
 #, python-format
 msgid "Assign role to 1 user"
@@ -365,6 +381,12 @@ msgstr "Можно смотреть"
 msgid "user %(id)s (deleted)"
 msgstr "пользователь 1%(id)s (удален)"
 
+msgid "User"
+msgstr "Пользователь"
+
+msgid "Created"
+msgstr "Создан"
+
 msgid "Assign role to selected users"
 msgstr "Назначить роль выбранным пользователям"
 
@@ -386,9 +408,6 @@ msgstr[0] "%(num_parent_objects)d пользователь был удален"
 msgstr[1] "%(num_parent_objects)d пользователей было удалено"
 msgstr[2] "%(num_parent_objects)d пользователей было удалено"
 msgstr[3] "%(num_parent_objects)d пользователей было удалено"
-
-msgid "Active"
-msgstr "Активный"
 
 msgid "Inactive"
 msgstr "Неактивный"

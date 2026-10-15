@@ -1,4 +1,6 @@
-# Settings
+(settings_models)=
+
+# Settings models
 
 The `wagtail.contrib.settings` module allows you to define models that hold
 settings which are either common across all site records or specific to each site.
@@ -12,7 +14,7 @@ Add `wagtail.contrib.settings` to your `INSTALLED_APPS`:
 
 ```python
 INSTALLED_APPS += [
-    'wagtail.contrib.settings',
+    "wagtail.contrib.settings",
 ]
 ```
 
@@ -36,9 +38,11 @@ from wagtail.contrib.settings.models import (
     register_setting,
 )
 
+
 @register_setting
 class GenericSocialMediaSettings(BaseGenericSetting):
     facebook = models.URLField()
+
 
 @register_setting
 class SiteSpecificSocialMediaSettings(BaseSiteSetting):
@@ -58,29 +62,30 @@ Add a `panels` setting to your model defining all the edit handlers required:
 @register_setting
 class GenericImportantPages(BaseGenericSetting):
     donate_page = models.ForeignKey(
-        'wagtailcore.Page', null=True, on_delete=models.SET_NULL, related_name='+'
+        "wagtailcore.Page", null=True, on_delete=models.SET_NULL, related_name="+"
     )
     sign_up_page = models.ForeignKey(
-        'wagtailcore.Page', null=True, on_delete=models.SET_NULL, related_name='+'
+        "wagtailcore.Page", null=True, on_delete=models.SET_NULL, related_name="+"
     )
 
     panels = [
-        FieldPanel('donate_page'),
-        FieldPanel('sign_up_page'),
+        FieldPanel("donate_page"),
+        FieldPanel("sign_up_page"),
     ]
+
 
 @register_setting
 class SiteSpecificImportantPages(BaseSiteSetting):
     donate_page = models.ForeignKey(
-        'wagtailcore.Page', null=True, on_delete=models.SET_NULL, related_name='+'
+        "wagtailcore.Page", null=True, on_delete=models.SET_NULL, related_name="+"
     )
     sign_up_page = models.ForeignKey(
-        'wagtailcore.Page', null=True, on_delete=models.SET_NULL, related_name='+'
+        "wagtailcore.Page", null=True, on_delete=models.SET_NULL, related_name="+"
     )
 
     panels = [
-        FieldPanel('donate_page'),
-        FieldPanel('sign_up_page'),
+        FieldPanel("donate_page"),
+        FieldPanel("sign_up_page"),
     ]
 ```
 
@@ -89,29 +94,28 @@ You can also customize the edit handlers [like you would do for `Page` model](cu
 ```python
 from wagtail.admin.panels import TabbedInterface, ObjectList
 
+
 @register_setting
 class MySettings(BaseGenericSetting):
     # ...
     first_tab_panels = [
-        FieldPanel('field_1'),
+        FieldPanel("field_1"),
     ]
     second_tab_panels = [
-        FieldPanel('field_2'),
+        FieldPanel("field_2"),
     ]
 
-    edit_handler = TabbedInterface([
-        ObjectList(first_tab_panels, heading='First tab'),
-        ObjectList(second_tab_panels, heading='Second tab'),
-    ])
+    edit_handler = TabbedInterface(
+        [
+            ObjectList(first_tab_panels, heading="First tab"),
+            ObjectList(second_tab_panels, heading="Second tab"),
+        ]
+    )
 ```
 
 ## Permissions
 
 Settings are editable by superusers, and any users who have been granted "change" permission on the setting model. Additionally, for models extending `BaseSiteSetting`, permissions can be assigned for individual sites through the Groups area of the admin, under Settings.
-
-```{versionadded} 7.1
-The ability to assign permissions for individual sites was added.
-```
 
 ## Appearance
 
@@ -122,15 +126,18 @@ You can add an icon to the menu by passing an `icon` argument to the
 `register_setting` decorator:
 
 ```python
-@register_setting(icon='placeholder')
+@register_setting(icon="placeholder")
 class GenericSocialMediaSettings(BaseGenericSetting):
     ...
+
     class Meta:
         verbose_name = "Social media settings for all sites"
 
-@register_setting(icon='placeholder')
+
+@register_setting(icon="placeholder")
 class SiteSpecificSocialMediaSettings(BaseSiteSetting):
     ...
+
     class Meta:
         verbose_name = "Site-specific social media settings"
 ```
@@ -177,7 +184,9 @@ retrieve settings for, you can use
 
 ```python
 def view(request):
-    social_media_settings = SiteSpecificSocialMediaSettings.for_site(site=user.origin_site)
+    social_media_settings = SiteSpecificSocialMediaSettings.for_site(
+        site=user.origin_site
+    )
     ...
 ```
 
@@ -320,20 +329,19 @@ following shows how `select_related` can be set to improve efficiency:
 ```python
 @register_setting
 class GenericImportantPages(BaseGenericSetting):
-
     # Fetch these pages when looking up GenericImportantPages for or a site
     select_related = ["donate_page", "sign_up_page"]
 
     donate_page = models.ForeignKey(
-        'wagtailcore.Page', null=True, on_delete=models.SET_NULL, related_name='+'
+        "wagtailcore.Page", null=True, on_delete=models.SET_NULL, related_name="+"
     )
     sign_up_page = models.ForeignKey(
-        'wagtailcore.Page', null=True, on_delete=models.SET_NULL, related_name='+'
+        "wagtailcore.Page", null=True, on_delete=models.SET_NULL, related_name="+"
     )
 
     panels = [
-        FieldPanel('donate_page'),
-        FieldPanel('sign_up_page'),
+        FieldPanel("donate_page"),
+        FieldPanel("sign_up_page"),
     ]
 ```
 
@@ -416,7 +424,7 @@ from myproject.home.models import HomePage
 
 @register_setting
 class GenericSocialMediaSettings(PreviewableMixin, BaseGenericSetting):
-    def get_preview_template(self, preview_mode):
+    def get_preview_template(self, request, mode_name):
         # Custom template specifically for this setting's preview
         return "settings/generic/social_media.html"
 
@@ -442,8 +450,4 @@ class SiteSpecificSocialMediaSettings(PreviewableMixin, BaseSiteSetting):
     def get_preview_template(self, request, mode_name):
         # Reuse the Page model's template for the preview
         return self._models_for_preview[mode_name].template
-```
-
-```{versionadded} 7.1
-The ability to enable previews for settings was added.
 ```

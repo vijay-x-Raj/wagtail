@@ -156,6 +156,45 @@ class BaseTypedTableBlock(Block):
             "caption": table.caption,
         }
 
+    def map_child_values(self, value, func):
+        """
+        Return ``value``, in the shape returned by ``get_prep_value``, with
+        ``func(child_block, child_value, child_path)`` applied to each cell.
+        Used by the API to convert the cells of a table submitted as JSON.
+        """
+        value = value or {}
+        columns = value.get("columns") or []
+        column_blocks = []
+        for column in columns:
+            try:
+                column_blocks.append(self.child_blocks[column["type"]])
+            except KeyError:
+                raise ValidationError(
+                    "Unrecognised column type %r" % column.get("type")
+                ) from None
+        return {
+            "columns": [
+                {"type": column["type"], "heading": column.get("heading") or ""}
+                for column in columns
+            ],
+            "rows": [
+                {
+                    "values": [
+                        func(
+                            column_block,
+                            row["values"][col_index]
+                            if col_index < len(row.get("values") or [])
+                            else None,
+                            "cell-%d-%d" % (row_index, col_index),
+                        )
+                        for col_index, column_block in enumerate(column_blocks)
+                    ]
+                }
+                for row_index, row in enumerate(value.get("rows") or [])
+            ],
+            "caption": value.get("caption") or "",
+        }
+
     def get_api_representation(self, table, context=None):
         return {
             "columns": [
@@ -323,6 +362,55 @@ class BaseTypedTableBlock(Block):
                     content.append(str(cell))
 
         return content
+
+    def extract_references(self, value):
+        """
+        Extract references from all cells in the typed table block.
+
+        This method scans all table cells and yields any references found in blocks
+        that support reference extraction (e.g., RichTextBlock with embedded images,
+        PageChooserBlock, etc.).
+        """
+        if not value:
+            return
+
+        for row_index, row in enumerate(value.row_data):
+            for col_index, (column, cell_value) in enumerate(
+                zip(value.columns, row["values"])
+            ):
+                block = column["block"]
+                for (
+                    model,
+                    object_id,
+                    model_path,
+                    content_path,
+                ) in block.extract_references(cell_value):
+                    # Format paths to include table structure information
+                    # model_path describes the field structure (for migrations/schema)
+                    # content_path describes the specific instance location
+                    model_path = (
+                        f"rows.item.values.{col_index}.{model_path}"
+                        if model_path
+                        else f"rows.item.values.{col_index}"
+                    )
+                    content_path = (
+                        f"rows.{row_index}.values.{col_index}.{content_path}"
+                        if content_path
+                        else f"rows.{row_index}.values.{col_index}"
+                    )
+                    yield model, object_id, model_path, content_path
+
+    def defer_required_validation(self):
+        super().defer_required_validation()
+        for child_block in self.child_blocks.values():
+            if not child_block.is_deferred_validation:
+                child_block.defer_required_validation()
+
+    def restore_deferred_validation(self):
+        for child_block in self.child_blocks.values():
+            if child_block.is_deferred_validation:
+                child_block.restore_deferred_validation()
+        super().restore_deferred_validation()
 
     class Meta:
         default = None

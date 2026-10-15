@@ -1,5 +1,7 @@
 import { Controller } from '@hotwired/stimulus';
-import Sortable from 'sortablejs';
+import Sortable, { SortableOptions } from 'sortablejs';
+
+import { WAGTAIL_CONFIG } from '../config/wagtailConfig';
 
 enum Direction {
   Up = 'UP',
@@ -54,7 +56,7 @@ export class OrderableController extends Controller<HTMLElement> {
   declare urlValue: string;
 
   order: string[];
-  sortable: ReturnType<typeof Sortable.create>;
+  declare sortable: Sortable;
 
   constructor(context) {
     super(context);
@@ -76,7 +78,7 @@ export class OrderableController extends Controller<HTMLElement> {
     });
   }
 
-  get options() {
+  get options(): SortableOptions {
     const identifier = this.identifier;
     return {
       ...(this.hasGhostClass ? { ghostClass: this.ghostClass } : {}),
@@ -89,15 +91,7 @@ export class OrderableController extends Controller<HTMLElement> {
       onStart: () => {
         this.element.classList.add(...this.activeClasses);
       },
-      onEnd: ({
-        item,
-        newIndex,
-        oldIndex,
-      }: {
-        item: HTMLElement;
-        oldIndex: number;
-        newIndex: number;
-      }) => {
+      onEnd: ({ item, newIndex, oldIndex }) => {
         this.element.classList.remove(...this.activeClasses);
         if (oldIndex === newIndex) return;
         this.order = this.sortable.toArray();
@@ -183,10 +177,10 @@ export class OrderableController extends Controller<HTMLElement> {
   }: {
     id: string;
     label: string;
-    newIndex: number;
+    newIndex?: number;
   }) {
     let url = this.urlValue.replace('999999', id);
-    if (newIndex !== null) {
+    if (newIndex !== undefined) {
       url += '?position=' + newIndex;
     }
 
@@ -195,36 +189,28 @@ export class OrderableController extends Controller<HTMLElement> {
       label,
     );
 
-    const formElement = this.element.closest('form');
-
-    const CSRFElement =
-      formElement &&
-      formElement.querySelector('input[name="csrfmiddlewaretoken"]');
-
-    if (CSRFElement instanceof HTMLInputElement) {
-      const CSRFToken: string = CSRFElement.value;
-      const body = new FormData();
-
-      body.append('csrfmiddlewaretoken', CSRFToken);
-
-      fetch(url, { method: 'POST', body })
-        .then((response) => {
-          if (!response.ok) {
-            throw new Error(`HTTP error! Status: ${response.status}`);
-          }
-        })
-        .then(() => {
-          this.dispatch('w-messages:add', {
-            prefix: '',
-            target: window.document,
-            detail: { clear: true, text: message, type: 'success' },
-            cancelable: false,
-          });
-        })
-        .catch((error) => {
-          throw error;
+    fetch(url, {
+      method: 'POST',
+      headers: {
+        [WAGTAIL_CONFIG.CSRF_HEADER_NAME]: WAGTAIL_CONFIG.CSRF_TOKEN,
+      },
+    })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP error! Status: ${response.status}`);
+        }
+      })
+      .then(() => {
+        this.dispatch('w-messages:add', {
+          prefix: '',
+          target: window.document,
+          detail: { clear: true, text: message, type: 'success' },
+          cancelable: false,
         });
-    }
+      })
+      .catch((error) => {
+        throw error;
+      });
   }
 
   disconnect() {

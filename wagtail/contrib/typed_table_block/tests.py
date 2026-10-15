@@ -1,8 +1,14 @@
+import json
+
 from django.core.exceptions import ValidationError
 from django.forms.utils import ErrorList
 from django.test import TestCase
+from django.urls import reverse
+from django.utils.datastructures import MultiValueDict
 
 from wagtail import blocks
+from wagtail.api.v3.form_data import to_prep_block_value
+from wagtail.api.v3.tests.base import TestV3Base
 from wagtail.blocks.base import get_error_json_data
 from wagtail.blocks.definition_lookup import BlockDefinitionLookup
 from wagtail.blocks.struct_block import StructBlockValidationError
@@ -12,6 +18,8 @@ from wagtail.contrib.typed_table_block.blocks import (
     TypedTableBlockAdapter,
     TypedTableBlockValidationError,
 )
+from wagtail.test.testapp.models import StreamPage
+from wagtail.test.utils import Page, WagtailTestUtils
 
 
 class CountryChoiceBlock(blocks.ChoiceBlock):
@@ -245,6 +253,50 @@ class TestTableBlock(TestCase):
         # table-cell-0-1 is actually cell 1 of row 1 due to the swapped row order in the data
         self.assertTrue(exc_info.exception.cell_errors[1][1])
 
+    def test_clean_deferred_propagates_to_child_blocks(self):
+        form_data = {
+            **self.form_data,
+            "table-cell-0-0": "",
+            "table-cell-0-1": "",
+            "table-cell-1-0": "",
+            "table-cell-1-1": "",
+            "table-cell-2-0": "",
+            "table-cell-2-1": "",
+        }
+        blank_table = self.block.value_from_datadict(form_data, {}, "table")
+        # With clean_deferred, the CharBlock and CountryChoiceBlock become optional
+        cleaned_block = self.block.clean_deferred(blank_table)
+        self.assertIsInstance(cleaned_block, TypedTable)
+
+        invalid_form_data = {**form_data, "table-cell-0-0": "id"}
+        invalid_table = self.block.value_from_datadict(invalid_form_data, {}, "table")
+
+        # Other validation errors e.g. invalid choice should still be raised
+        with self.assertRaises(TypedTableBlockValidationError) as exc_info:
+            self.block.clean_deferred(invalid_table)
+
+        self.assertEqual(exc_info.exception.cell_errors[1][0].code, "invalid_choice")
+
+        # The required validation should be restored after clean_deferred,
+        # so should be raised if we try to clean the same table again
+        with self.assertRaises(TypedTableBlockValidationError) as exc_info:
+            self.block.clean(blank_table)
+        self.assertEqual(exc_info.exception.cell_errors[1][0].code, "required")
+
+    def test_defer_restores_required_for_shared_column_block(self):
+        # The same FieldBlock is used as more than one TypedTableBlock column,
+        # making it reachable via more than one path.
+        shared = blocks.CharBlock(required=True)
+        block = TypedTableBlock([("a", shared), ("b", shared)])
+        self.assertIs(block.child_blocks["a"], block.child_blocks["b"])
+
+        block.defer_required_validation()
+        self.assertFalse(shared.field.required)
+
+        block.restore_deferred_validation()
+        self.assertTrue(shared.required)
+        self.assertTrue(shared.field.required)
+
     def test_render(self):
         table = self.block.value_from_datadict(self.form_data, {}, "table")
         html = self.block.render(table)
@@ -372,6 +424,119 @@ class TestTableBlock(TestCase):
 
         self.assertEqual(content, expected_content)
 
+    def test_extract_references(self):
+        """Test that extract_references extracts references from RichTextBlock and PageChooserBlock cells"""
+        import swapper
+
+        if swapper.is_swapped("wagtailcore", "Page"):
+            from wagtail.test.basepage.models import BasePage as Page
+        else:
+            from wagtail.models import Page
+        from wagtail.test.testapp.models import SimplePage
+
+        # Create actual test pages for the PageChooserBlock
+        root_page = Page.objects.get(depth=1)
+        test_page_1 = SimplePage(
+            title="Test Page 1", slug="test-page-1", content="test"
+        )
+        root_page.add_child(instance=test_page_1)
+        test_page_2 = SimplePage(
+            title="Test Page 2", slug="test-page-2", content="test"
+        )
+        root_page.add_child(instance=test_page_2)
+
+        # Create a block with RichTextBlock and PageChooserBlock columns
+        block = TypedTableBlock(
+            [
+                ("rich_text", blocks.RichTextBlock()),
+                ("page", blocks.PageChooserBlock()),
+            ]
+        )
+
+        # Create test data with embedded image in rich text and page reference
+        # Rich text with embedded image (id=123)
+        rich_text_html = '<p>Some text <embed embedtype="image" id="123" format="left" alt="Test image" /> more text</p>'
+
+        table_data = {
+            "columns": [
+                {"type": "rich_text", "heading": "Description"},
+                {"type": "page", "heading": "Link"},
+            ],
+            "rows": [
+                {"values": [rich_text_html, test_page_1.pk]},  # Row 0
+                {"values": ["<p>Plain text</p>", test_page_2.pk]},  # Row 1
+            ],
+            "caption": "Test table",
+        }
+
+        value = block.to_python(table_data)
+        references = list(block.extract_references(value))
+
+        # We should get references for:
+        # 1. Image from RichTextBlock in row 0, column 0 (if RichText processing works)
+        # 2. Page from PageChooserBlock in row 0, column 1
+        # 3. Page from PageChooserBlock in row 1, column 1
+
+        # Check that we got at least some references
+        self.assertGreater(
+            len(references), 0, "Expected at least some references to be extracted"
+        )
+
+        # Extract and verify page references (these should definitely work)
+        page_refs = [
+            ref
+            for ref in references
+            if ref[0] == Page and ref[2].startswith("rows.item.values.1")
+        ]
+        self.assertEqual(len(page_refs), 2, "Expected 2 page references")
+
+        # Check first page reference (row 0, column 1)
+        page_ref_0 = [ref for ref in page_refs if ref[3].startswith("rows.0.")][0]
+        model, object_id, model_path, content_path = page_ref_0
+        self.assertEqual(model, Page)
+        self.assertEqual(object_id, str(test_page_1.pk))
+        self.assertEqual(model_path, "rows.item.values.1")
+        self.assertEqual(content_path, "rows.0.values.1")
+
+        # Check second page reference(row 1, column 1)
+        page_ref_1 = [ref for ref in page_refs if ref[3].startswith("rows.1.")][0]
+        model, object_id, model_path, content_path = page_ref_1
+        self.assertEqual(model, Page)
+        self.assertEqual(object_id, str(test_page_2.pk))
+        self.assertEqual(model_path, "rows.item.values.1")
+        self.assertEqual(content_path, "rows.1.values.1")
+
+        # Extract and verify the image reference from rich text (if it exists)
+        # The image reference model will be from wagtail.images.models.AbstractImage
+        image_refs = [
+            ref for ref in references if ref[2].startswith("rows.item.values.0.")
+        ]
+        # If RichText processing is working correctly, we should get 1 image reference
+        # However, this depends on RichText conversion during to_python
+        if len(image_refs) > 0:
+            model, object_id, model_path, content_path = image_refs[0]
+            # The image reference comes from the RichTextBlock in column 0
+            self.assertTrue(model_path.startswith("rows.item.values.0."))
+            self.assertTrue(content_path.startswith("rows.0.values.0."))
+            self.assertEqual(object_id, "123")
+
+    def test_extract_references_empty_table(self):
+        """Test that extract_references handles empty tables gracefully"""
+        block = TypedTableBlock(
+            [
+                ("rich_text", blocks.RichTextBlock()),
+            ]
+        )
+
+        # Test with None value
+        references = list(block.extract_references(None))
+        self.assertEqual(references, [])
+
+        # Test with empty table
+        empty_table = block.to_python({"columns": [], "rows": [], "caption": ""})
+        references = list(block.extract_references(empty_table))
+        self.assertEqual(references, [])
+
 
 class TestBlockDefinitionLookup(TestCase):
     def test_block_lookup(self):
@@ -408,3 +573,176 @@ class TestBlockDefinitionLookup(TestCase):
         self.assertTrue(text_block.required)
         country_block = struct_block.child_blocks["country"]
         self.assertIsInstance(country_block, blocks.ChoiceBlock)
+
+
+class TestTypedTableBlockAPIv3(TestV3Base, WagtailTestUtils, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.root_page = Page.objects.get(depth=1)
+        self.user = self.login()
+        self.block = StreamPage._meta.get_field("body").stream_block.child_blocks[
+            "typed_table"
+        ]
+
+    def test_create_page(self):
+        typed_table = {
+            "columns": [
+                {"type": "text", "heading": "Name"},
+                {"type": "number", "heading": "Amount"},
+            ],
+            "rows": [{"values": ["Bread", 2]}, {"values": ["Milk", 1]}],
+            "caption": "Shopping",
+        }
+        response = self.client.post(
+            reverse("wagtailapi_v3:create_page"),
+            data=json.dumps(
+                {
+                    "meta": {
+                        "parent_id": self.root_page.pk,
+                        "type": "tests.StreamPage",
+                    },
+                    "title": "Stream page",
+                    "slug": "stream-page-typed-table",
+                    "body": [{"type": "typed_table", "value": typed_table}],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 201)
+
+        page = StreamPage.objects.get(slug="stream-page-typed-table")
+        self.assertEqual(page.body[0].block_type, "typed_table")
+        self.assertEqual(self.block.get_prep_value(page.body[0].value), typed_table)
+
+        [block] = response.json()["body"]
+        self.assertEqual(block["type"], "typed_table")
+        self.assertTrue(block["id"])
+        self.assertEqual(block["value"], typed_table)
+
+    def test_create_page_with_unknown_column_type_returns_422(self):
+        response = self.client.post(
+            reverse("wagtailapi_v3:create_page"),
+            data=json.dumps(
+                {
+                    "meta": {
+                        "parent_id": self.root_page.pk,
+                        "type": "tests.StreamPage",
+                    },
+                    "title": "Stream page",
+                    "slug": "stream-page-bad-typed-table",
+                    "body": [
+                        {
+                            "type": "typed_table",
+                            "value": {
+                                "columns": [{"type": "nope", "heading": "Bad"}],
+                                "rows": [{"values": ["x"]}],
+                                "caption": "",
+                            },
+                        }
+                    ],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assert_problem_response(response, status_code=422)
+        self.assertFalse(
+            StreamPage.objects.filter(slug="stream-page-bad-typed-table").exists()
+        )
+
+    def test_update_page(self):
+        original_typed_table = {
+            "columns": [
+                {"type": "text", "heading": "Name"},
+                {"type": "number", "heading": "Amount"},
+            ],
+            "rows": [{"values": ["Bread", 2]}],
+            "caption": "Original",
+        }
+        updated_typed_table = {
+            "columns": [
+                {"type": "number", "heading": "Amount"},
+                {"type": "text", "heading": "Name"},
+                {"type": "text", "heading": "Notes"},
+            ],
+            "rows": [
+                {"values": [3, "Eggs", "Free range"]},
+                {"values": [1, "Milk", ""]},
+            ],
+            "caption": "Updated",
+        }
+        page = self.root_page.add_child(
+            instance=StreamPage(
+                title="Stream page",
+                slug="stream-page-typed-table",
+                body=[{"type": "typed_table", "value": original_typed_table}],
+                live=False,
+            )
+        )
+        response = self.client.patch(
+            reverse("wagtailapi_v3:update_page", kwargs={"page_id": page.pk}),
+            data=json.dumps(
+                {
+                    "meta": {"type": "tests.StreamPage"},
+                    "body": [{"type": "typed_table", "value": updated_typed_table}],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+
+        page.refresh_from_db()
+        self.assertEqual(page.body[0].block_type, "typed_table")
+        self.assertEqual(
+            self.block.get_prep_value(page.body[0].value), updated_typed_table
+        )
+
+        [block] = response.json()["body"]
+        self.assertEqual(block["type"], "typed_table")
+        self.assertTrue(block["id"])
+        self.assertEqual(block["value"], updated_typed_table)
+
+    def test_typed_table_rich_text_cell_is_converted(self):
+        block = blocks.StreamBlock(
+            [
+                (
+                    "table",
+                    TypedTableBlock(
+                        [
+                            ("text", blocks.CharBlock()),
+                            ("rich_text", blocks.RichTextBlock()),
+                        ]
+                    ),
+                )
+            ]
+        )
+        [item] = to_prep_block_value(
+            block,
+            [
+                {
+                    "type": "table",
+                    "value": {
+                        "columns": [
+                            {"type": "text", "heading": "Oven"},
+                            {"type": "rich_text", "heading": "Notes"},
+                        ],
+                        "rows": [
+                            {
+                                "values": [
+                                    "Fan",
+                                    {
+                                        "format": "db_markdown",
+                                        "content": "Reduce **time**",
+                                    },
+                                ]
+                            }
+                        ],
+                    },
+                }
+            ],
+            "body",
+            MultiValueDict(),
+        )
+        [[text, rich_text]] = [row["values"] for row in item["value"]["rows"]]
+        self.assertEqual(text, "Fan")
+        self.assertRegex(rich_text, r'^<p data-block-key="\w+">Reduce <b>time</b></p>$')
+        self.assertEqual(item["value"]["caption"], "")

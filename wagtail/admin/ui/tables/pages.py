@@ -2,9 +2,17 @@ from django.utils.safestring import mark_safe
 from django.utils.translation import gettext
 
 from wagtail.admin.ui.tables import BaseColumn, BulkActionsCheckboxColumn, Column, Table
+from wagtail.admin.ui.tables.orderable import OrderableTableMixin
 
 
 class PageTitleColumn(BaseColumn):
+    """
+    A column that displays the title of a page with indicators for site root,
+    locale, lock status, and privacy restrictions, as well as additional context
+    such as the parent page and result scope when the results have been filtered
+    or searched.
+    """
+
     header_template_name = "wagtailadmin/pages/listing/_page_title_column_header.html"
     cell_template_name = "wagtailadmin/pages/listing/_page_title_cell.html"
     classname = "title"
@@ -38,6 +46,11 @@ class PageTitleColumn(BaseColumn):
             context["start_index"] = context["page_obj"].start_index()
             context["end_index"] = context["page_obj"].end_index()
 
+        if context["items_count"] == 1:
+            context["model_name"] = parent_context.get("verbose_name")
+        else:
+            context["model_name"] = parent_context.get("verbose_name_plural")
+
         return context
 
     def get_cell_context_data(self, instance, parent_context):
@@ -53,6 +66,12 @@ class PageTitleColumn(BaseColumn):
 
 
 class ParentPageColumn(Column):
+    """
+    A column that displays the parent page of a given page. It uses a
+    ``_parent_page`` annotation if present on the page instance for efficiency,
+    before falling back to calling :meth:`~wagtail.models.AbstractPage.get_parent()`.
+    """
+
     cell_template_name = "wagtailadmin/pages/listing/_parent_page_cell.html"
 
     def get_value(self, instance):
@@ -62,10 +81,20 @@ class ParentPageColumn(Column):
 
 
 class PageStatusColumn(BaseColumn):
+    """
+    A column that displays the live or draft status of a page.
+    """
+
     cell_template_name = "wagtailadmin/pages/listing/_page_status_cell.html"
 
 
 class BulkActionsColumn(BulkActionsCheckboxColumn):
+    """
+    A page-specific version of
+    :class:`~wagtail.admin.ui.tables.BulkActionsCheckboxColumn` that is aware
+    of the parent page instance.
+    """
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs, obj_type="page")
 
@@ -77,12 +106,11 @@ class BulkActionsColumn(BulkActionsCheckboxColumn):
         return context
 
 
-class OrderingColumn(BaseColumn):
-    header_template_name = "wagtailadmin/pages/listing/_ordering_header.html"
-    cell_template_name = "wagtailadmin/pages/listing/_ordering_cell.html"
-
-
 class PageTypeColumn(Column):
+    """
+    A column that displays the page's content type.
+    """
+
     def get_header_context_data(self, parent_context):
         context = super().get_header_context_data(parent_context)
         # Cannot order by page type while searching, due to
@@ -92,6 +120,10 @@ class PageTypeColumn(Column):
 
 
 class NavigateToChildrenColumn(BaseColumn):
+    """
+    A column that provides a link to explore the child pages of a page.
+    """
+
     cell_template_name = "wagtailadmin/pages/listing/_navigation_explore.html"
 
     def get_cell_context_data(self, instance, parent_context):
@@ -106,23 +138,24 @@ class NavigateToChildrenColumn(BaseColumn):
         # This column has no header, as the cell's function will vary between "explore child pages"
         # and "add child page", and this link provides all the signposting needed. Render it as a
         # <td> rather than <th> as headings cannot be empty (https://dequeuniversity.com/rules/axe/4.9/empty-table-header).
-        return mark_safe("<td></td>")
+        return mark_safe("<td></td>")  # noqa: S308 - no security implications
 
 
-class PageTable(Table):
+class PageTable(OrderableTableMixin, Table):
+    """
+    A page-specific version of :class:`~wagtail.admin.ui.tables.Table` that
+    supports reordering and supplies additional information to the context.
+    """
+
     def __init__(
         self,
         *args,
-        use_row_ordering_attributes=False,
         parent_page=None,
         show_locale_labels=False,
         actions_next_url=None,
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
-
-        # If true, attributes will be added on the <tr> element to support reordering
-        self.use_row_ordering_attributes = use_row_ordering_attributes
 
         # The parent page of the pages being listed - used to add extra context to the title text
         # of the reordering links. Leave this undefined if the pages being listed do not share a
@@ -163,11 +196,9 @@ class PageTable(Table):
 
     def get_row_attrs(self, instance):
         attrs = super().get_row_attrs(instance)
-        if self.use_row_ordering_attributes:
+        if self.reorder_url:
             attrs["id"] = "page_%d" % instance.id
-            attrs["data-w-orderable-item-id"] = instance.id
             attrs["data-w-orderable-item-label"] = instance.get_admin_display_title()
-            attrs["data-w-orderable-target"] = "item"
         return attrs
 
     def get_context_data(self, parent_context):
@@ -185,4 +216,6 @@ class PageTable(Table):
         context["actions_next_url"] = (
             self.actions_next_url or parent_context.get("request").path
         )
+        context["verbose_name"] = parent_context.get("verbose_name")
+        context["verbose_name_plural"] = parent_context.get("verbose_name_plural")
         return context

@@ -77,7 +77,7 @@ If deletion of a revision is not desirable, mark `Revision` with `on_delete=mode
 manage.py purge_embeds
 ```
 
-This command deletes all the cached embed objects from the database. It is recommended to run this command after changes are made to any embed settings so that subsequent embed usage does not from the database cache.
+This command deletes all the cached embed objects from the database. It is recommended to run this command after changes are made to any embed settings, or if a provider changes its embed policies, so that subsequent embed usage does not read from the database cache.
 
 (update_index)=
 
@@ -168,9 +168,9 @@ Displays a summary of the contents of the references index. This shows the numbe
 ```
 
 This command provides the ability to regenerate image renditions.
-This is useful if you have deployed to a server where the image renditions have not yet been generated or you have changed the underlying image rendition behavior and need to ensure all renditions are created again.
+This is useful if you have changed the underlying image rendition behavior and need to ensure all existing renditions are created again.
 
-This does not remove unused rendition images, this can be done by clearing the folder using `rm -rf` or similar, once this is done you can then use the management command to generate the renditions.
+The command only operates on existing renditions; it will not create renditions that do not already exist. Deleting a rendition also removes its file from storage.
 
 Options:
 
